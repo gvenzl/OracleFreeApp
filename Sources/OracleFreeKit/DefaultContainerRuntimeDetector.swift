@@ -59,6 +59,16 @@ public struct DefaultContainerRuntimeDetector: ContainerRuntimeDetector {
     }
 
     static func candidateExecutablePaths(named executableName: String) -> [String] {
+        candidateExecutablePaths(
+            named: executableName,
+            systemPathDirectories: systemPathDirectories()
+        )
+    }
+
+    static func candidateExecutablePaths(
+        named executableName: String,
+        systemPathDirectories: [String]
+    ) -> [String] {
         let homeDirectory = FileManager.default.homeDirectoryForCurrentUser.path
         var candidates: [String] = []
 
@@ -71,6 +81,8 @@ public struct DefaultContainerRuntimeDetector: ContainerRuntimeDetector {
         switch executableName {
         case "docker":
             append("/Applications/Docker.app/Contents/Resources/bin/docker")
+        case "podman":
+            append("/opt/podman/bin/podman")
         case "rdctl":
             append("/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/rdctl")
             append("\(homeDirectory)/.rd/bin/rdctl")
@@ -92,7 +104,54 @@ public struct DefaultContainerRuntimeDetector: ContainerRuntimeDetector {
             append("\(directory)/\(executableName)")
         }
 
+        for directory in systemPathDirectories {
+            append("\(directory)/\(executableName)")
+        }
+
         return candidates
+    }
+
+    static func systemPathDirectories(
+        pathsFile: String = "/etc/paths",
+        pathsDirectory: String = "/etc/paths.d"
+    ) -> [String] {
+        let fileManager = FileManager.default
+        var directories: [String] = []
+
+        func appendDirectory(_ line: String) {
+            let directory = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !directory.isEmpty, !directory.hasPrefix("#"), !directories.contains(directory) else {
+                return
+            }
+
+            directories.append(directory)
+        }
+
+        func appendDirectories(from filePath: String) {
+            guard let contents = try? String(contentsOfFile: filePath, encoding: .utf8) else {
+                return
+            }
+
+            contents.components(separatedBy: .newlines).forEach(appendDirectory)
+        }
+
+        appendDirectories(from: pathsFile)
+
+        guard let pathEntries = try? fileManager.contentsOfDirectory(atPath: pathsDirectory).sorted() else {
+            return directories
+        }
+
+        for pathEntry in pathEntries {
+            let path = (pathsDirectory as NSString).appendingPathComponent(pathEntry)
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+                continue
+            }
+
+            appendDirectories(from: path)
+        }
+
+        return directories
     }
 
     private static func lookupExecutableOnCurrentPath(named executableName: String) -> String? {

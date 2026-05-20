@@ -121,7 +121,7 @@ Both workflows run on `macos-15`.
 
 **No supported container runtime found**
 
-Install Docker, Podman, or Rancher Desktop. The app checks common macOS install locations and then falls back to `PATH`; if you installed a runtime somewhere custom, add its CLI to `PATH` or symlink it into a common location such as `/opt/homebrew/bin` or `/usr/local/bin`.
+Install Docker, Podman, or Rancher Desktop. The app checks common macOS install locations, including the Podman pkg installer path `/opt/podman/bin`, reads `/etc/paths` and `/etc/paths.d`, and then falls back to `PATH`; if you installed a runtime somewhere custom, add its CLI to one of those path configuration files or symlink it into a common location such as `/opt/homebrew/bin` or `/usr/local/bin`.
 
 **Rancher Desktop is not offered**
 
