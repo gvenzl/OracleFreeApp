@@ -106,6 +106,8 @@ cd /Users/gvenzl/git/OracleFreeApp
 ```
 
 `--package` creates a disk image named `dist/Oracle Free App-<version>.dmg`, where `<version>` comes from the repository root `VERSION` file.
+Packaging requires Python's `dmgbuild` module. Local environments can provide it however they prefer,
+but avoid committing a repo-local virtual environment.
 The completed `.app` inside the DMG is ad hoc signed after `Info.plist` and resources are assembled
 so `codesign --verify --deep --strict` passes. It is useful for local bundle validation, but it is
 not Developer ID signed, notarized, or ready for Gatekeeper distribution.
@@ -116,6 +118,8 @@ CI workflows now live in `.github/workflows/`.
 
 - `tests.yml` runs `swift build` and `swift test` on `macos-15`.
 - `build-app.yml` is on-demand only, runs `./script/build_and_run.sh --package` on `macos-15`, and uploads the ad hoc signed, non-notarized app archive as a workflow artifact. When manually dispatching the workflow, enable `publish_release` and provide `release_tag` to publish the DMG directly as a GitHub Release.
+
+The build app workflow installs `dmgbuild` inside a local `.venv-dmgbuild` virtual environment before packaging. Do not change it back to `python3 -m pip install --user dmgbuild`; GitHub macOS runners can reject that with Python's externally managed environment protection.
 
 Do not use `./script/build_and_run.sh --verify` in GitHub Actions unless the workflow is intentionally validating GUI launch behavior. The package mode builds the app bundle without launching the app, which is better suited to hosted CI.
 
@@ -185,17 +189,27 @@ Current supported runtime command expectations:
 - Podman uses `podman`
 - Rancher Desktop requires `rdctl` for detection and uses `nerdctl` for container commands
 
-Current lookup behavior checks common macOS locations first, then falls back to `/usr/bin/which`:
+Current lookup behavior checks common macOS locations and macOS path configuration first, then falls back to `/usr/bin/which`:
 - `/Applications/Docker.app/Contents/Resources/bin/docker`
 - `/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/rdctl`
 - `/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/nerdctl`
 - `$HOME/.rd/bin/rdctl`
 - `$HOME/.rd/bin/nerdctl`
+- `/opt/podman/bin/podman`
 - `/opt/homebrew/bin`
 - `/usr/local/bin`
 - system binary directories
+- directories read from `/etc/paths`
+- directories read from sorted files in `/etc/paths.d`
 
 Do not regress the runtime factory back to bare command names only.
+
+Runtime command execution is centralized in `ContainerRuntimeProcessRunner`. Docker and Podman both use it directly, and Rancher Desktop inherits it through `DockerCommandRuntime` with `nerdctl`. Preserve these behaviors:
+- runtime commands use a 10-second timeout,
+- timeout failures map through `ContainerRuntimeCommandFailure`,
+- child processes get an enriched `PATH` that includes the resolved command directory, `/etc/paths`, `/etc/paths.d`, common macOS binary directories, and the inherited app process `PATH`.
+
+Do not reintroduce raw unbounded `Process` execution in concrete runtime adapters.
 
 ### Container settings
 
@@ -229,6 +243,7 @@ Observed patterns:
 
 When adding new failure paths, preserve the existing error-to-message flow instead of inventing a parallel error presentation mechanism.
 For settings persistence, preserve the warning-message flow in `OracleContainerSettingsViewModel`.
+Timeout failures are intentionally user-actionable: `PodmanMachineReadinessView` shows **Retry** for Podman machine load timeouts, and `OracleInstanceView` shows **Retry** for Oracle lifecycle timeout failures. Non-timeout failures should not grow retry buttons unless the behavior is intentionally expanded and tested.
 
 ## Formatting and Style
 
@@ -319,6 +334,7 @@ Before running a single test:
 - Placing reusable logic in the app bootstrap target when it belongs in `OracleFreeKit`
 - Replacing the current user-visible error mapping with inconsistent error handling paths
 - Dropping resolved executable paths from runtime detection before constructing concrete runtimes
+- Bypassing `ContainerRuntimeProcessRunner` for Docker, Podman, or Rancher Desktop command execution
 - Treating an empty volume name as a request to create/use a default volume
 - Silently ignoring persisted settings load/save failures
 
@@ -326,4 +342,4 @@ Before running a single test:
 
 - Generated for repository: `/Users/gvenzl/git/OracleFreeApp`
 - Branch: `main`
-- Commit: `92950c7`
+- Last reviewed base commit: `5bfe965`

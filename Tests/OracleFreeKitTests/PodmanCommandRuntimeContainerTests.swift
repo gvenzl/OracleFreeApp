@@ -3,6 +3,10 @@ import Testing
 @testable import OracleFreeKit
 
 struct PodmanCommandRuntimeContainerTests {
+    @Test func podmanRuntimeUsesTenSecondDefaultCommandTimeout() {
+        #expect(PodmanCommandRuntime.defaultCommandTimeoutNanoseconds == 10_000_000_000)
+    }
+
     @Test func podmanRuntimeListsContainers() async throws {
         let runtime = PodmanCommandRuntime(commandRunner: { arguments in
             #expect(arguments == ["ps", "--all", "--format", "json"])
@@ -203,6 +207,46 @@ struct PodmanCommandRuntimeContainerTests {
         await #expect(throws: FakeContainerError.self) {
             _ = try await runtime.listContainers()
         }
+    }
+
+    @Test func podmanRuntimeTimesOutUnfinishedCommands() async {
+        await #expect(throws: ContainerRuntimeCommandFailure.self) {
+            _ = try await PodmanCommandRuntime.runPodmanCommand(
+                commandPath: "/bin/sh",
+                arguments: ["-c", "sleep 1"],
+                timeoutNanoseconds: 10_000_000
+            )
+        }
+    }
+
+    @Test func podmanRuntimeAddsResolvedCommandDirectoryToProcessPath() async throws {
+        let fileManager = FileManager.default
+        let rootURL = fileManager.temporaryDirectory.appendingPathComponent(
+            "oracle-free-podman-env-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        let binURL = rootURL.appendingPathComponent("bin", isDirectory: true)
+        let scriptURL = binURL.appendingPathComponent("print-path")
+
+        try fileManager.createDirectory(at: binURL, withIntermediateDirectories: true)
+        defer {
+            try? fileManager.removeItem(at: rootURL)
+        }
+
+        try """
+        #!/bin/sh
+        printf '%s' "$PATH"
+        """.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let data = try await PodmanCommandRuntime.runPodmanCommand(
+            commandPath: scriptURL.path,
+            arguments: [],
+            timeoutNanoseconds: 2_000_000_000
+        )
+        let pathDirectories = String(decoding: data, as: UTF8.self).split(separator: ":").map(String.init)
+
+        #expect(pathDirectories.contains(binURL.path))
     }
 }
 

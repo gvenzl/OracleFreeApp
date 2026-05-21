@@ -4,7 +4,9 @@
 > this plan: it supports Docker, Podman, and Rancher Desktop runtime selection; Podman machine
 > readiness; Oracle container create/start/stop/delete; persisted container configuration; app
 > icon/menu bar integration; unsigned packaging; and resolved runtime executable paths for
-> packaged app launches. Use `README.md` and `AGENTS.md` for current repository guidance.
+> packaged app launches. Runtime process execution now uses shared 10-second command timeouts,
+> enriched child-process `PATH` handling, and timeout-specific retry actions in the UI. Use
+> `README.md` and `AGENTS.md` for current repository guidance.
 
 > **For agentic workers:** REQUIRED: Use superpowers:subagent-driven-development (if subagents available) or superpowers:executing-plans to implement this plan. Steps use checkbox (`- [ ]`) syntax for tracking.
 

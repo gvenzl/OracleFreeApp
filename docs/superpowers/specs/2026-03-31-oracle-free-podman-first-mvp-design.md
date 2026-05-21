@@ -4,7 +4,9 @@
 > a Podman-first discovery app; it has Docker, Podman, and Rancher Desktop runtime selection,
 > Oracle container lifecycle management, persisted container settings, readiness/log handling,
 > menu bar actions, unsigned packaging, and resolved executable path handling for packaged app
-> launches. Use `README.md` and `AGENTS.md` for current implementation guidance.
+> launches. Runtime process execution now uses shared 10-second command timeouts, enriched
+> child-process `PATH` handling, and timeout-specific retry actions in the UI. Use `README.md`
+> and `AGENTS.md` for current implementation guidance.
 
 **Date:** 2026-03-31  
 **Repository:** `/Users/gvenzl/git/OracleFreeApp`  

@@ -81,6 +81,10 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
             return "Unable to connect to \(runtimeName). Make sure \(runtimeName) is running, then try again."
         }
 
+        if isTimeout {
+            return "Timed out while trying to \(operation.actionDescription) with \(runtimeName). Make sure \(runtimeName) is running, then try again."
+        }
+
         if operation == .createContainer, isPortConflict {
             return "Port conflict while creating Oracle Database Free. Another process or container is already using the configured host port. Change the host port in Configuration or stop the process using it."
         }
@@ -114,6 +118,11 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
             || normalizedMessage.contains("is the docker daemon running")
             || normalizedMessage.contains("podman machine")
             || normalizedMessage.contains("docker daemon is not running")
+    }
+
+    private var isTimeout: Bool {
+        normalizedMessage.contains("timed out")
+            || normalizedMessage.contains("timeout")
     }
 
     private var isPortConflict: Bool {

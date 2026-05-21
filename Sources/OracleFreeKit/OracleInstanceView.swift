@@ -6,6 +6,7 @@ public protocol OracleInstanceViewing: AnyObject {
     var status: OracleInstanceStatus { get }
     var containerLogs: String? { get }
     var containerSettings: OracleContainerSettings { get set }
+    func loadStatus() async
     func createInstance() async
     func startInstance() async
     func stopInstance() async
@@ -14,6 +15,8 @@ public protocol OracleInstanceViewing: AnyObject {
 }
 
 public extension OracleInstanceViewing {
+    func loadStatus() async {}
+
     func deleteInstance(preservesVolume: Bool) async {
         await deleteInstance()
     }
@@ -128,8 +131,20 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
                 Text("Oracle Database Free failed")
                 Text(message)
                 containerLogsView()
+                if isTimeoutFailure(message) {
+                    Button("Retry") {
+                        Task {
+                            await viewModel.loadStatus()
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private func isTimeoutFailure(_ message: String) -> Bool {
+        let normalizedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalizedMessage.contains("timed out") || normalizedMessage.contains("timeout")
     }
 
     private func deleteButton(volumeName: String) -> some View {

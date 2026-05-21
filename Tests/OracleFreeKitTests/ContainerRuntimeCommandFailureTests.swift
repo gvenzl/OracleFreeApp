@@ -42,6 +42,16 @@ struct ContainerRuntimeCommandFailureTests {
         #expect(failure.errorDescription == "Unable to connect to Podman. Make sure Podman is running, then try again.")
     }
 
+    @Test func commandFailureExplainsTimeouts() {
+        let failure = ContainerRuntimeCommandFailure(
+            runtimeName: "Podman",
+            operation: .listMachines,
+            message: "Command timed out."
+        )
+
+        #expect(failure.errorDescription == "Timed out while trying to load Podman machines with Podman. Make sure Podman is running, then try again.")
+    }
+
     @Test func commandFailureExplainsOperationFailures() {
         let failure = ContainerRuntimeCommandFailure(
             runtimeName: "Docker",

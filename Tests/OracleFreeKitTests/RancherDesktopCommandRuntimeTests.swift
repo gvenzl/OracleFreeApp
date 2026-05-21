@@ -3,6 +3,10 @@ import Testing
 @testable import OracleFreeKit
 
 struct RancherDesktopCommandRuntimeTests {
+    @Test func rancherDesktopRuntimeInheritsDockerCompatibleCommandTimeout() {
+        #expect(DockerCommandRuntime.defaultCommandTimeoutNanoseconds == 10_000_000_000)
+    }
+
     @Test func rancherDesktopRuntimeUsesDockerCompatibleContainerCommands() async throws {
         let configuration = OracleContainerConfiguration(
             containerName: "oracle-dev",

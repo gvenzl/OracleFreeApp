@@ -50,7 +50,19 @@ public struct PodmanMachineReadinessView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Unable to load Podman machines")
                 Text(message)
+                if isTimeoutFailure(message) {
+                    Button("Retry") {
+                        Task {
+                            await viewModel.loadMachines()
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private func isTimeoutFailure(_ message: String) -> Bool {
+        let normalizedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalizedMessage.contains("timed out") || normalizedMessage.contains("timeout")
     }
 }

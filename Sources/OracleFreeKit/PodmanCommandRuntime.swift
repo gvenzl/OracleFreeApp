@@ -1,6 +1,8 @@
 import Foundation
 
 public struct PodmanCommandRuntime: PodmanRuntime {
+    public static let defaultCommandTimeoutNanoseconds = ContainerRuntimeProcessRunner.defaultTimeoutNanoseconds
+
     public let commandPath: String
 
     private let commandRunner: @Sendable ([String]) async throws -> Data
@@ -117,49 +119,17 @@ public struct PodmanCommandRuntime: PodmanRuntime {
         try await runPodmanCommand(commandPath: "podman", arguments: arguments)
     }
 
-    public static func runPodmanCommand(commandPath: String, arguments: [String]) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            let outputPipe = Pipe()
-            let errorPipe = Pipe()
-
-            if commandPath.hasPrefix("/") {
-                process.executableURL = URL(fileURLWithPath: commandPath)
-                process.arguments = arguments
-            } else {
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                process.arguments = [commandPath] + arguments
-            }
-            process.standardOutput = outputPipe
-            process.standardError = errorPipe
-
-            process.terminationHandler = { process in
-                let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-
-                guard process.terminationStatus == 0 else {
-                    let message = String(decoding: errorData, as: UTF8.self)
-                    continuation.resume(throwing: ContainerRuntimeCommandFailure(
-                        runtimeName: "Podman",
-                        operation: ContainerRuntimeOperation(arguments: arguments),
-                        message: message
-                    ))
-                    return
-                }
-
-                continuation.resume(returning: outputData)
-            }
-
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: ContainerRuntimeCommandFailure(
-                    runtimeName: "Podman",
-                    operation: ContainerRuntimeOperation(arguments: arguments),
-                    message: error.localizedDescription
-                ))
-            }
-        }
+    public static func runPodmanCommand(
+        commandPath: String,
+        arguments: [String],
+        timeoutNanoseconds: UInt64 = defaultCommandTimeoutNanoseconds
+    ) async throws -> Data {
+        try await ContainerRuntimeProcessRunner.runCommand(
+            commandPath: commandPath,
+            runtimeName: "Podman",
+            arguments: arguments,
+            timeoutNanoseconds: timeoutNanoseconds
+        )
     }
 }
 

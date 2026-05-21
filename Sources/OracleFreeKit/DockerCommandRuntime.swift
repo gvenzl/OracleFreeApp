@@ -1,6 +1,8 @@
 import Foundation
 
 public struct DockerCommandRuntime: ContainerRuntime {
+    public static let defaultCommandTimeoutNanoseconds = ContainerRuntimeProcessRunner.defaultTimeoutNanoseconds
+
     public let commandPath: String
 
     private let commandRunner: @Sendable ([String]) async throws -> Data
@@ -104,50 +106,15 @@ public struct DockerCommandRuntime: ContainerRuntime {
     public static func runCommand(
         commandPath: String,
         runtimeName: String = "Docker",
-        arguments: [String]
+        arguments: [String],
+        timeoutNanoseconds: UInt64 = defaultCommandTimeoutNanoseconds
     ) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            let outputPipe = Pipe()
-            let errorPipe = Pipe()
-
-            if commandPath.hasPrefix("/") {
-                process.executableURL = URL(fileURLWithPath: commandPath)
-                process.arguments = arguments
-            } else {
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                process.arguments = [commandPath] + arguments
-            }
-            process.standardOutput = outputPipe
-            process.standardError = errorPipe
-
-            process.terminationHandler = { process in
-                let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-
-                guard process.terminationStatus == 0 else {
-                    let message = String(decoding: errorData, as: UTF8.self)
-                    continuation.resume(throwing: ContainerRuntimeCommandFailure(
-                        runtimeName: runtimeName,
-                        operation: ContainerRuntimeOperation(arguments: arguments),
-                        message: message
-                    ))
-                    return
-                }
-
-                continuation.resume(returning: outputData)
-            }
-
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: ContainerRuntimeCommandFailure(
-                    runtimeName: runtimeName,
-                    operation: ContainerRuntimeOperation(arguments: arguments),
-                    message: error.localizedDescription
-                ))
-            }
-        }
+        try await ContainerRuntimeProcessRunner.runCommand(
+            commandPath: commandPath,
+            runtimeName: runtimeName,
+            arguments: arguments,
+            timeoutNanoseconds: timeoutNanoseconds
+        )
     }
 }
 
