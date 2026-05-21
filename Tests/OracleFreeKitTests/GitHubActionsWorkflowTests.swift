@@ -14,7 +14,7 @@ struct GitHubActionsWorkflowTests {
                 options: .regularExpression
             ) == nil
         )
-        #expect(workflow.contains("dist/Oracle Free App-*.dmg"))
+        #expect(workflow.contains("dist/Oracle Free App-${{ steps.version.outputs.app_version }}.dmg"))
     }
 
     @Test func buildAppWorkflowInstallsDmgbuildBeforePackaging() throws {
@@ -32,5 +32,25 @@ struct GitHubActionsWorkflowTests {
         #expect(venvIndex < installIndex)
         #expect(pathIndex < packageIndex)
         #expect(installIndex < packageIndex)
+    }
+
+    @Test func buildAppWorkflowDerivesPackageVersionAndReleaseTagFromVersionFile() throws {
+        let workflow = try String(
+            contentsOfFile: ".github/workflows/build-app.yml",
+            encoding: .utf8
+        )
+
+        let readVersionIndex = try #require(workflow.range(of: "id: version")?.lowerBound)
+        let packageIndex = try #require(workflow.range(of: "./script/build_and_run.sh --package")?.lowerBound)
+        let releaseIndex = try #require(workflow.range(of: "gh release create \"$RELEASE_TAG\"")?.lowerBound)
+
+        #expect(workflow.contains("app_version=\"$(tr -d '[:space:]' < VERSION)\""))
+        #expect(workflow.contains("echo \"app_version=$app_version\" >> \"$GITHUB_OUTPUT\""))
+        #expect(workflow.contains("echo \"release_tag=v$app_version\" >> \"$GITHUB_OUTPUT\""))
+        #expect(workflow.contains("PACKAGE_IMAGE: dist/Oracle Free App-${{ steps.version.outputs.app_version }}.dmg"))
+        #expect(workflow.contains("RELEASE_TAG: ${{ steps.version.outputs.release_tag }}"))
+        #expect(workflow.range(of: "inputs.release_tag") == nil)
+        #expect(readVersionIndex < packageIndex)
+        #expect(packageIndex < releaseIndex)
     }
 }

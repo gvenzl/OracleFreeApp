@@ -117,7 +117,7 @@ not Developer ID signed, notarized, or ready for Gatekeeper distribution.
 CI workflows now live in `.github/workflows/`.
 
 - `tests.yml` runs `swift build` and `swift test` on `macos-15`.
-- `build-app.yml` is on-demand only, runs `./script/build_and_run.sh --package` on `macos-15`, and uploads the ad hoc signed, non-notarized app archive as a workflow artifact. When manually dispatching the workflow, enable `publish_release` and provide `release_tag` to publish the DMG directly as a GitHub Release.
+- `build-app.yml` is on-demand only, runs `./script/build_and_run.sh --package` on `macos-15`, and uploads the ad hoc signed, non-notarized app archive as a workflow artifact. When manually dispatching the workflow, enable `publish_release` to publish the DMG directly as a GitHub Release; the release tag is derived from `VERSION` as `v<VERSION>`.
 
 The build app workflow installs `dmgbuild` inside a local `.venv-dmgbuild` virtual environment before packaging. Do not change it back to `python3 -m pip install --user dmgbuild`; GitHub macOS runners can reject that with Python's externally managed environment protection.
 
