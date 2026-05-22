@@ -6,6 +6,7 @@ import Observation
 public final class OracleInstanceViewModel {
     public private(set) var status: OracleInstanceStatus
     public private(set) var containerLogs: String?
+    public private(set) var commandFailureAlert: RuntimeCommandFailureAlert?
     public var containerSettings: OracleContainerSettings
 
     private let service: any OracleInstanceServicing
@@ -27,6 +28,11 @@ public final class OracleInstanceViewModel {
         self.readinessCheckDelay = readinessCheckDelay
         self.activeConfiguration = containerSettings.containerConfiguration()
         self.status = .missing
+        self.commandFailureAlert = nil
+    }
+
+    public func clearCommandFailureAlert() {
+        commandFailureAlert = nil
     }
 
     public func loadStatus() async {
@@ -77,6 +83,7 @@ public final class OracleInstanceViewModel {
                 try await service.stopInstance(configuration: activeConfiguration)
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                recordCommandFailureIfNeeded(error)
                 status = .failed(message: message)
             }
         case .missing, .stopped, .failed:
@@ -123,6 +130,7 @@ public final class OracleInstanceViewModel {
             await updateContainerLogs(for: status, configuration: configuration)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            recordCommandFailureIfNeeded(error)
             status = .failed(message: message)
             containerLogs = try? await service.containerLogs(configuration: configuration)
         }
@@ -174,5 +182,13 @@ public final class OracleInstanceViewModel {
             status: "starting",
             connectionInfo: details.connectionInfo
         )
+    }
+
+    private func recordCommandFailureIfNeeded(_ error: Error) {
+        guard let commandFailure = error as? ContainerRuntimeCommandFailure else {
+            return
+        }
+
+        commandFailureAlert = RuntimeCommandFailureAlert(failure: commandFailure)
     }
 }

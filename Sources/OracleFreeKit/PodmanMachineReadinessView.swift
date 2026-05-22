@@ -9,6 +9,31 @@ public struct PodmanMachineReadinessView: View {
 
     @ViewBuilder
     public var body: some View {
+        statusContent
+            .alert(
+                commandFailureAlertTitle,
+                isPresented: Binding {
+                    viewModel.commandFailureAlert != nil
+                } set: { isPresented in
+                    if !isPresented {
+                        viewModel.clearCommandFailureAlert()
+                    }
+                }
+            ) {
+                Button("OK") {
+                    viewModel.clearCommandFailureAlert()
+                }
+            } message: {
+                Text(viewModel.commandFailureAlert?.message ?? "")
+            }
+    }
+
+    private var commandFailureAlertTitle: String {
+        viewModel.commandFailureAlert?.title ?? "Runtime command failed"
+    }
+
+    @ViewBuilder
+    private var statusContent: some View {
         switch viewModel.status {
         case .loading:
             Text("Loading Podman machines")
@@ -50,19 +75,7 @@ public struct PodmanMachineReadinessView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Unable to load Podman machines")
                 Text(message)
-                if isTimeoutFailure(message) {
-                    Button("Retry") {
-                        Task {
-                            await viewModel.loadMachines()
-                        }
-                    }
-                }
             }
         }
-    }
-
-    private func isTimeoutFailure(_ message: String) -> Bool {
-        let normalizedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalizedMessage.contains("timed out") || normalizedMessage.contains("timeout")
     }
 }

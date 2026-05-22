@@ -3,10 +3,6 @@ import Testing
 @testable import OracleFreeKit
 
 struct PodmanCommandRuntimeContainerTests {
-    @Test func podmanRuntimeUsesTenSecondDefaultCommandTimeout() {
-        #expect(PodmanCommandRuntime.defaultCommandTimeoutNanoseconds == 10_000_000_000)
-    }
-
     @Test func podmanRuntimeListsContainers() async throws {
         let runtime = PodmanCommandRuntime(commandRunner: { arguments in
             #expect(arguments == ["ps", "--all", "--format", "json"])
@@ -209,13 +205,24 @@ struct PodmanCommandRuntimeContainerTests {
         }
     }
 
-    @Test func podmanRuntimeTimesOutUnfinishedCommands() async {
-        await #expect(throws: ContainerRuntimeCommandFailure.self) {
+    @Test func podmanRuntimeWaitsForCommandsToComplete() async throws {
+        let data = try await PodmanCommandRuntime.runPodmanCommand(
+            commandPath: "/bin/sh",
+            arguments: ["-c", "sleep 0.05; printf done"]
+        )
+
+        #expect(String(decoding: data, as: UTF8.self) == "done")
+    }
+
+    @Test func podmanRuntimeIncludesCommandOutputInFailures() async throws {
+        do {
             _ = try await PodmanCommandRuntime.runPodmanCommand(
                 commandPath: "/bin/sh",
-                arguments: ["-c", "sleep 1"],
-                timeoutNanoseconds: 10_000_000
+                arguments: ["-c", "printf stdout; printf stderr >&2; exit 7"]
             )
+            Issue.record("Expected command failure")
+        } catch let failure as ContainerRuntimeCommandFailure {
+            #expect(failure.commandOutput == "stdout\nstderr")
         }
     }
 
@@ -241,8 +248,7 @@ struct PodmanCommandRuntimeContainerTests {
 
         let data = try await PodmanCommandRuntime.runPodmanCommand(
             commandPath: scriptURL.path,
-            arguments: [],
-            timeoutNanoseconds: 2_000_000_000
+            arguments: []
         )
         let pathDirectories = String(decoding: data, as: UTF8.self).split(separator: ":").map(String.init)
 

@@ -6,6 +6,7 @@ import Observation
 public final class MachineSelectionViewModel {
     public private(set) var status: PodmanMachineStatus
     public private(set) var selectedMachine: PodmanMachine?
+    public private(set) var commandFailureAlert: RuntimeCommandFailureAlert?
 
     private var runtime: (any PodmanRuntime)?
     @ObservationIgnored private var machineReadyHandler: (@MainActor @Sendable (PodmanMachine) -> Void)?
@@ -18,6 +19,7 @@ public final class MachineSelectionViewModel {
         self.runtime = runtime
         self.selectedMachine = selectedMachine
         self.machineReadyHandler = machineReadyHandler
+        self.commandFailureAlert = nil
         if let selectedMachine {
             self.status = selectedMachine.isRunning ? .selected(selectedMachine) : .stopped(selectedMachine)
         } else {
@@ -32,6 +34,7 @@ public final class MachineSelectionViewModel {
         self.runtime = runtime
         self.machineReadyHandler = machineReadyHandler
         selectedMachine = nil
+        commandFailureAlert = nil
         status = .loading
     }
 
@@ -39,7 +42,12 @@ public final class MachineSelectionViewModel {
         runtime = nil
         machineReadyHandler = nil
         selectedMachine = nil
+        commandFailureAlert = nil
         status = .loading
+    }
+
+    public func clearCommandFailureAlert() {
+        commandFailureAlert = nil
     }
 
     public func loadMachines() async {
@@ -55,6 +63,7 @@ public final class MachineSelectionViewModel {
             updateStatus(for: machines)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            recordCommandFailureIfNeeded(error)
             status = .failed(message: message)
         }
     }
@@ -91,7 +100,12 @@ public final class MachineSelectionViewModel {
             markMachineReady(runningMachine)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            status = .failed(message: message)
+            recordCommandFailureIfNeeded(error)
+            if error is ContainerRuntimeCommandFailure {
+                status = .stopped(selectedMachine)
+            } else {
+                status = .failed(message: message)
+            }
         }
     }
 
@@ -117,6 +131,7 @@ public final class MachineSelectionViewModel {
             status = refreshedMachine.isRunning ? .selected(refreshedMachine) : .stopped(refreshedMachine)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            recordCommandFailureIfNeeded(error)
             status = .failed(message: message)
         }
     }
@@ -163,5 +178,13 @@ public final class MachineSelectionViewModel {
         selectedMachine = machine
         status = .selected(machine)
         machineReadyHandler?(machine)
+    }
+
+    private func recordCommandFailureIfNeeded(_ error: Error) {
+        guard let commandFailure = error as? ContainerRuntimeCommandFailure else {
+            return
+        }
+
+        commandFailureAlert = RuntimeCommandFailureAlert(failure: commandFailure)
     }
 }

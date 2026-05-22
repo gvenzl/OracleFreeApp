@@ -5,6 +5,7 @@ import SwiftUI
 public protocol OracleInstanceViewing: AnyObject {
     var status: OracleInstanceStatus { get }
     var containerLogs: String? { get }
+    var commandFailureAlert: RuntimeCommandFailureAlert? { get }
     var containerSettings: OracleContainerSettings { get set }
     func loadStatus() async
     func createInstance() async
@@ -12,14 +13,19 @@ public protocol OracleInstanceViewing: AnyObject {
     func stopInstance() async
     func deleteInstance() async
     func deleteInstance(preservesVolume: Bool) async
+    func clearCommandFailureAlert()
 }
 
 public extension OracleInstanceViewing {
+    var commandFailureAlert: RuntimeCommandFailureAlert? { nil }
+
     func loadStatus() async {}
 
     func deleteInstance(preservesVolume: Bool) async {
         await deleteInstance()
     }
+
+    func clearCommandFailureAlert() {}
 }
 
 public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
@@ -55,6 +61,26 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
                     }
                 )
             }
+            .alert(
+                commandFailureAlertTitle,
+                isPresented: Binding {
+                    viewModel.commandFailureAlert != nil
+                } set: { isPresented in
+                    if !isPresented {
+                        viewModel.clearCommandFailureAlert()
+                    }
+                }
+            ) {
+                Button("OK") {
+                    viewModel.clearCommandFailureAlert()
+                }
+            } message: {
+                Text(viewModel.commandFailureAlert?.message ?? "")
+            }
+    }
+
+    private var commandFailureAlertTitle: String {
+        viewModel.commandFailureAlert?.title ?? "Runtime command failed"
     }
 
     private func showDeleteConfirmation(volumeName: String) {
@@ -131,20 +157,8 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
                 Text("Oracle Database Free failed")
                 Text(message)
                 containerLogsView()
-                if isTimeoutFailure(message) {
-                    Button("Retry") {
-                        Task {
-                            await viewModel.loadStatus()
-                        }
-                    }
-                }
             }
         }
-    }
-
-    private func isTimeoutFailure(_ message: String) -> Bool {
-        let normalizedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalizedMessage.contains("timed out") || normalizedMessage.contains("timeout")
     }
 
     private func deleteButton(volumeName: String) -> some View {

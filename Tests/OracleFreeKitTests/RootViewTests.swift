@@ -291,7 +291,7 @@ struct RootViewTests {
         #expect(output.contains("port is already allocated"))
     }
 
-    @Test func oracleInstanceViewRendersRetryButtonWhenFailureTimesOut() {
+    @Test func oracleInstanceViewOmitsRetryButtonWhenFailureMentionsTimeout() {
         let view = OracleInstanceView(viewModel: PreviewOracleInstanceViewModel(
             status: .failed(message: "Timed out while trying to inspect Oracle Database Free containers with Docker. Make sure Docker is running, then try again.")
         ))
@@ -299,10 +299,10 @@ struct RootViewTests {
         let output = String(describing: view.body)
 
         #expect(output.contains("Oracle Database Free failed"))
-        #expect(output.contains("Retry"))
+        #expect(!output.contains("Retry"))
     }
 
-    @Test func oracleInstanceViewOmitsRetryButtonForNonTimeoutFailure() {
+    @Test func oracleInstanceViewOmitsRetryButtonForRuntimeFailures() {
         let view = OracleInstanceView(viewModel: PreviewOracleInstanceViewModel(
             status: .failed(message: "Unable to create Oracle Database Free")
         ))
@@ -374,11 +374,12 @@ struct RootViewTests {
         await startTask.value
     }
 
-    @Test func podmanMachineReadinessViewRendersRetryButtonWhenMachineLoadTimesOut() async {
+    @Test func podmanMachineReadinessViewOmitsRetryButtonWhenMachineLoadMentionsTimeout() async {
         let runtime = FailingMachinePreviewRuntime(error: ContainerRuntimeCommandFailure(
             runtimeName: "Podman",
             operation: .listMachines,
-            message: "Command timed out."
+            message: "Command timed out.",
+            output: "Podman machine list did not complete"
         ))
         let viewModel = MachineSelectionViewModel(runtime: runtime)
         await viewModel.loadMachines()
@@ -387,11 +388,11 @@ struct RootViewTests {
         let output = String(describing: view.body)
 
         #expect(output.contains("Unable to load Podman machines"))
-        #expect(output.contains("Timed out while trying to load Podman machines with Podman"))
-        #expect(output.contains("Retry"))
+        #expect(output.contains("Unable to load Podman machines with Podman"))
+        #expect(!output.contains("Retry"))
     }
 
-    @Test func podmanMachineReadinessViewOmitsRetryButtonForNonTimeoutFailures() async {
+    @Test func podmanMachineReadinessViewOmitsRetryButtonForRuntimeFailures() async {
         let runtime = FailingMachinePreviewRuntime(error: PreviewError())
         let viewModel = MachineSelectionViewModel(runtime: runtime)
         await viewModel.loadMachines()

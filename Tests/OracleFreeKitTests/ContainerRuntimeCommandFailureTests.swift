@@ -42,14 +42,28 @@ struct ContainerRuntimeCommandFailureTests {
         #expect(failure.errorDescription == "Unable to connect to Podman. Make sure Podman is running, then try again.")
     }
 
-    @Test func commandFailureExplainsTimeouts() {
+    @Test func commandFailureExposesCommandOutputForDialogs() {
         let failure = ContainerRuntimeCommandFailure(
             runtimeName: "Podman",
-            operation: .listMachines,
-            message: "Command timed out."
+            operation: .startMachine,
+            message: "exit status 125",
+            output: """
+            Starting machine "podman-machine-default"
+            Error: machine could not be started
+            """
         )
 
-        #expect(failure.errorDescription == "Timed out while trying to load Podman machines with Podman. Make sure Podman is running, then try again.")
+        #expect(failure.commandOutput == """
+        Starting machine "podman-machine-default"
+        Error: machine could not be started
+        """)
+        #expect(RuntimeCommandFailureAlert(failure: failure) == RuntimeCommandFailureAlert(
+            title: "Unable to start Podman machine",
+            message: """
+            Starting machine "podman-machine-default"
+            Error: machine could not be started
+            """
+        ))
     }
 
     @Test func commandFailureExplainsOperationFailures() {

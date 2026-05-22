@@ -58,6 +58,26 @@ struct OracleInstanceViewModelTests {
         #expect(await service.logsCallCount == 1)
     }
 
+    @Test func oracleInstanceViewModelShowsCommandOutputDialogWhenRuntimeActionFails() async throws {
+        let service = FailingCommandOracleInstanceService()
+        let viewModel = Self.makeViewModel(service: service)
+
+        await viewModel.createInstance()
+
+        #expect(viewModel.status == .failed(message: "Unable to create Oracle Database Free with Docker. Details: exit status 125"))
+        #expect(viewModel.commandFailureAlert == RuntimeCommandFailureAlert(
+            title: "Unable to create Oracle Database Free",
+            message: """
+            Pulling ghcr.io/gvenzl/oracle-free
+            Error: failed to create container
+            """
+        ))
+
+        viewModel.clearCommandFailureAlert()
+
+        #expect(viewModel.commandFailureAlert == nil)
+    }
+
     @Test func oracleInstanceViewModelCreatesWithCurrentSettingsAndKeepsOriginalConfiguration() async throws {
         let service = RecordingOracleInstanceService()
         let initialSettings = OracleContainerSettings(
@@ -273,6 +293,29 @@ private struct FailingCreateError: LocalizedError {
     var errorDescription: String? {
         "create failed"
     }
+}
+
+private actor FailingCommandOracleInstanceService: OracleInstanceServicing {
+    func inspectInstance(configuration: OracleContainerConfiguration) async throws -> OracleInstanceStatus {
+        .missing
+    }
+
+    func createInstance(configuration: OracleContainerConfiguration) async throws {
+        throw ContainerRuntimeCommandFailure(
+            runtimeName: "Docker",
+            operation: .createContainer,
+            message: "exit status 125",
+            output: """
+            Pulling ghcr.io/gvenzl/oracle-free
+            Error: failed to create container
+            """
+        )
+    }
+
+    func startInstance(configuration: OracleContainerConfiguration) async throws {}
+    func stopInstance(configuration: OracleContainerConfiguration) async throws {}
+    func deleteInstance(configuration: OracleContainerConfiguration) async throws {}
+    func containerLogs(configuration: OracleContainerConfiguration) async throws -> String { "" }
 }
 
 private actor RecordingOracleInstanceService: OracleInstanceServicing {

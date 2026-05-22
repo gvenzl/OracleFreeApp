@@ -205,11 +205,11 @@ Current lookup behavior checks common macOS locations and macOS path configurati
 Do not regress the runtime factory back to bare command names only.
 
 Runtime command execution is centralized in `ContainerRuntimeProcessRunner`. Docker and Podman both use it directly, and Rancher Desktop inherits it through `DockerCommandRuntime` with `nerdctl`. Preserve these behaviors:
-- runtime commands use a 10-second timeout,
-- timeout failures map through `ContainerRuntimeCommandFailure`,
+- runtime commands wait until the child process completes or fails,
+- command failures preserve combined stdout/stderr for `RuntimeCommandFailureAlert`,
 - child processes get an enriched `PATH` that includes the resolved command directory, `/etc/paths`, `/etc/paths.d`, common macOS binary directories, and the inherited app process `PATH`.
 
-Do not reintroduce raw unbounded `Process` execution in concrete runtime adapters.
+Do not bypass `ContainerRuntimeProcessRunner` in concrete runtime adapters.
 
 ### Container settings
 
@@ -243,7 +243,7 @@ Observed patterns:
 
 When adding new failure paths, preserve the existing error-to-message flow instead of inventing a parallel error presentation mechanism.
 For settings persistence, preserve the warning-message flow in `OracleContainerSettingsViewModel`.
-Timeout failures are intentionally user-actionable: `PodmanMachineReadinessView` shows **Retry** for Podman machine load timeouts, and `OracleInstanceView` shows **Retry** for Oracle lifecycle timeout failures. Non-timeout failures should not grow retry buttons unless the behavior is intentionally expanded and tested.
+Runtime command failures should surface a `RuntimeCommandFailureAlert` with the command output. Do not add retry buttons for runtime failures unless the behavior is intentionally expanded and tested.
 
 ## Formatting and Style
 

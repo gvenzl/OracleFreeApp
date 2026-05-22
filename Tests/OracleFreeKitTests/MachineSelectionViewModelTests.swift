@@ -100,6 +100,28 @@ struct MachineSelectionViewModelTests {
         #expect(viewModel.status == .selected(Self.machine(isRunning: true, isDefault: true)))
     }
 
+    @Test func machineSelectionShowsCommandOutputDialogWhenStartFails() async {
+        let machine = Self.machine(isRunning: false, isDefault: true)
+        let runtime = FailingStartPodmanRuntime(machines: [machine])
+        let viewModel = MachineSelectionViewModel(runtime: runtime)
+
+        await viewModel.loadMachines()
+        await viewModel.startSelectedMachine()
+
+        #expect(viewModel.status == .stopped(machine))
+        #expect(viewModel.commandFailureAlert == RuntimeCommandFailureAlert(
+            title: "Unable to start Podman machine",
+            message: """
+            Starting machine "podman-machine-default"
+            Error: unable to start machine
+            """
+        ))
+
+        viewModel.clearCommandFailureAlert()
+
+        #expect(viewModel.commandFailureAlert == nil)
+    }
+
     @Test func machineSelectionIgnoresDuplicateStartRequestsWhileMachineIsStarting() async {
         let machine = Self.machine(isRunning: false, isDefault: true)
         let runtime = BlockingStartPodmanRuntime(machines: [machine])
@@ -235,6 +257,38 @@ private actor FakePodmanRuntime: PodmanRuntime {
         []
     }
 
+    func createContainer(configuration: OracleContainerConfiguration) async throws {}
+    func startContainer(named name: String) async throws {}
+    func stopContainer(named name: String) async throws {}
+    func deleteContainer(named name: String) async throws {}
+    func deleteVolume(named name: String) async throws {}
+    func containerLogs(named name: String) async throws -> String { "" }
+}
+
+private actor FailingStartPodmanRuntime: PodmanRuntime {
+    let machines: [PodmanMachine]
+
+    init(machines: [PodmanMachine]) {
+        self.machines = machines
+    }
+
+    func discoverMachines() async throws -> [PodmanMachine] {
+        machines
+    }
+
+    func startMachine(named name: String) async throws {
+        throw ContainerRuntimeCommandFailure(
+            runtimeName: "Podman",
+            operation: .startMachine,
+            message: "exit status 125",
+            output: """
+            Starting machine "\(name)"
+            Error: unable to start machine
+            """
+        )
+    }
+
+    func listContainers() async throws -> [ContainerSummary] { [] }
     func createContainer(configuration: OracleContainerConfiguration) async throws {}
     func startContainer(named name: String) async throws {}
     func stopContainer(named name: String) async throws {}

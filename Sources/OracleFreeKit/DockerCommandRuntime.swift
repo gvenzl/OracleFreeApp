@@ -1,8 +1,6 @@
 import Foundation
 
 public struct DockerCommandRuntime: ContainerRuntime {
-    public static let defaultCommandTimeoutNanoseconds = ContainerRuntimeProcessRunner.defaultTimeoutNanoseconds
-
     public let commandPath: String
 
     private let commandRunner: @Sendable ([String]) async throws -> Data
@@ -106,14 +104,12 @@ public struct DockerCommandRuntime: ContainerRuntime {
     public static func runCommand(
         commandPath: String,
         runtimeName: String = "Docker",
-        arguments: [String],
-        timeoutNanoseconds: UInt64 = defaultCommandTimeoutNanoseconds
+        arguments: [String]
     ) async throws -> Data {
         try await ContainerRuntimeProcessRunner.runCommand(
             commandPath: commandPath,
             runtimeName: runtimeName,
-            arguments: arguments,
-            timeoutNanoseconds: timeoutNanoseconds
+            arguments: arguments
         )
     }
 }

@@ -1,13 +1,10 @@
 import Foundation
 
 enum ContainerRuntimeProcessRunner {
-    static let defaultTimeoutNanoseconds: UInt64 = 10_000_000_000
-
     static func runCommand(
         commandPath: String,
         runtimeName: String,
-        arguments: [String],
-        timeoutNanoseconds: UInt64 = defaultTimeoutNanoseconds
+        arguments: [String]
     ) async throws -> Data {
         let process = Process()
         let outputPipe = Pipe()
@@ -30,65 +27,76 @@ enum ContainerRuntimeProcessRunner {
             throw ContainerRuntimeCommandFailure(
                 runtimeName: runtimeName,
                 operation: ContainerRuntimeOperation(arguments: arguments),
-                message: error.localizedDescription
+                message: error.localizedDescription,
+                output: error.localizedDescription
             )
         }
 
-        try await waitForProcess(
-            process,
-            runtimeName: runtimeName,
-            arguments: arguments,
-            timeoutNanoseconds: timeoutNanoseconds
-        )
+        try await waitForProcess(process)
 
         let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
         let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+        let output = String(decoding: outputData, as: UTF8.self)
+        let errorOutput = String(decoding: errorData, as: UTF8.self)
 
         guard process.terminationStatus == 0 else {
-            let message = String(decoding: errorData, as: UTF8.self)
+            let message = Self.failureMessage(
+                output: output,
+                errorOutput: errorOutput,
+                terminationStatus: process.terminationStatus
+            )
+            let commandOutput = Self.commandOutput(output: output, errorOutput: errorOutput)
             throw ContainerRuntimeCommandFailure(
                 runtimeName: runtimeName,
                 operation: ContainerRuntimeOperation(arguments: arguments),
-                message: message
+                message: message,
+                output: commandOutput
             )
         }
 
         return outputData
     }
 
-    private static func waitForProcess(
-        _ process: Process,
-        runtimeName: String,
-        arguments: [String],
-        timeoutNanoseconds: UInt64
-    ) async throws {
+    private static func waitForProcess(_ process: Process) async throws {
         let pollIntervalNanoseconds: UInt64 = 50_000_000
-        var elapsedNanoseconds: UInt64 = 0
 
         while process.isRunning {
-            guard elapsedNanoseconds < timeoutNanoseconds else {
-                process.terminate()
-                throw ContainerRuntimeCommandFailure(
-                    runtimeName: runtimeName,
-                    operation: ContainerRuntimeOperation(arguments: arguments),
-                    message: "Command timed out."
-                )
-            }
-
-            let remainingNanoseconds = timeoutNanoseconds - elapsedNanoseconds
-            let intervalNanoseconds = min(pollIntervalNanoseconds, remainingNanoseconds)
-
             do {
-                try await Task.sleep(nanoseconds: intervalNanoseconds)
+                try await Task.sleep(nanoseconds: pollIntervalNanoseconds)
             } catch {
                 if process.isRunning {
                     process.terminate()
                 }
                 throw error
             }
-
-            elapsedNanoseconds += intervalNanoseconds
         }
+    }
+
+    private static func failureMessage(
+        output: String,
+        errorOutput: String,
+        terminationStatus: Int32
+    ) -> String {
+        let trimmedErrorOutput = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedErrorOutput.isEmpty {
+            return trimmedErrorOutput
+        }
+
+        let trimmedOutput = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedOutput.isEmpty {
+            return trimmedOutput
+        }
+
+        return "Command exited with status \(terminationStatus)."
+    }
+
+    private static func commandOutput(output: String, errorOutput: String) -> String {
+        [
+            output.trimmingCharacters(in: .whitespacesAndNewlines),
+            errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        ]
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n")
     }
 
     private static func commandEnvironment(commandPath: String) -> [String: String] {

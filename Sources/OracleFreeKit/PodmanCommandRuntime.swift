@@ -1,8 +1,6 @@
 import Foundation
 
 public struct PodmanCommandRuntime: PodmanRuntime {
-    public static let defaultCommandTimeoutNanoseconds = ContainerRuntimeProcessRunner.defaultTimeoutNanoseconds
-
     public let commandPath: String
 
     private let commandRunner: @Sendable ([String]) async throws -> Data
@@ -121,14 +119,12 @@ public struct PodmanCommandRuntime: PodmanRuntime {
 
     public static func runPodmanCommand(
         commandPath: String,
-        arguments: [String],
-        timeoutNanoseconds: UInt64 = defaultCommandTimeoutNanoseconds
+        arguments: [String]
     ) async throws -> Data {
         try await ContainerRuntimeProcessRunner.runCommand(
             commandPath: commandPath,
             runtimeName: "Podman",
-            arguments: arguments,
-            timeoutNanoseconds: timeoutNanoseconds
+            arguments: arguments
         )
     }
 }

@@ -3,10 +3,6 @@ import Testing
 @testable import OracleFreeKit
 
 struct DockerCommandRuntimeContainerTests {
-    @Test func dockerRuntimeUsesTenSecondDefaultCommandTimeout() {
-        #expect(DockerCommandRuntime.defaultCommandTimeoutNanoseconds == 10_000_000_000)
-    }
-
     @Test func dockerRuntimeListsContainersFromLineDelimitedJson() async throws {
         let runtime = DockerCommandRuntime(commandRunner: { arguments in
             #expect(arguments == ["ps", "--all", "--format", "json"])
@@ -148,13 +144,24 @@ struct DockerCommandRuntimeContainerTests {
         #expect(logs == "startup logs")
     }
 
-    @Test func dockerRuntimeTimesOutUnfinishedCommands() async {
-        await #expect(throws: ContainerRuntimeCommandFailure.self) {
+    @Test func dockerRuntimeWaitsForCommandsToComplete() async throws {
+        let data = try await DockerCommandRuntime.runCommand(
+            commandPath: "/bin/sh",
+            arguments: ["-c", "sleep 0.05; printf done"]
+        )
+
+        #expect(String(decoding: data, as: UTF8.self) == "done")
+    }
+
+    @Test func dockerRuntimeIncludesCommandOutputInFailures() async throws {
+        do {
             _ = try await DockerCommandRuntime.runCommand(
                 commandPath: "/bin/sh",
-                arguments: ["-c", "sleep 1"],
-                timeoutNanoseconds: 10_000_000
+                arguments: ["-c", "printf stdout; printf stderr >&2; exit 7"]
             )
+            Issue.record("Expected command failure")
+        } catch let failure as ContainerRuntimeCommandFailure {
+            #expect(failure.commandOutput == "stdout\nstderr")
         }
     }
 
@@ -180,8 +187,7 @@ struct DockerCommandRuntimeContainerTests {
 
         let data = try await DockerCommandRuntime.runCommand(
             commandPath: scriptURL.path,
-            arguments: [],
-            timeoutNanoseconds: 2_000_000_000
+            arguments: []
         )
         let pathDirectories = String(decoding: data, as: UTF8.self).split(separator: ":").map(String.init)
 

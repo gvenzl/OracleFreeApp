@@ -71,6 +71,19 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
     let runtimeName: String
     let operation: ContainerRuntimeOperation
     let message: String
+    let output: String
+
+    init(
+        runtimeName: String,
+        operation: ContainerRuntimeOperation,
+        message: String,
+        output: String? = nil
+    ) {
+        self.runtimeName = runtimeName
+        self.operation = operation
+        self.message = message
+        self.output = output ?? message
+    }
 
     var errorDescription: String? {
         if isMissingRuntimeCommand {
@@ -79,10 +92,6 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
 
         if isRuntimeConnectionFailure {
             return "Unable to connect to \(runtimeName). Make sure \(runtimeName) is running, then try again."
-        }
-
-        if isTimeout {
-            return "Timed out while trying to \(operation.actionDescription) with \(runtimeName). Make sure \(runtimeName) is running, then try again."
         }
 
         if operation == .createContainer, isPortConflict {
@@ -99,6 +108,15 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
         }
 
         return "Unable to \(operation.actionDescription) with \(runtimeName). Details: \(trimmedMessage)"
+    }
+
+    var commandOutput: String {
+        let trimmedOutput = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedOutput.isEmpty {
+            return trimmedOutput
+        }
+
+        return errorDescription ?? "No command output was returned."
     }
 
     private var normalizedMessage: String {
@@ -118,11 +136,6 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
             || normalizedMessage.contains("is the docker daemon running")
             || normalizedMessage.contains("podman machine")
             || normalizedMessage.contains("docker daemon is not running")
-    }
-
-    private var isTimeout: Bool {
-        normalizedMessage.contains("timed out")
-            || normalizedMessage.contains("timeout")
     }
 
     private var isPortConflict: Bool {
