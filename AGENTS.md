@@ -189,7 +189,7 @@ Current supported runtime command expectations:
 - Podman uses `podman`
 - Rancher Desktop requires `rdctl` for detection and uses `nerdctl` for container commands
 
-Current lookup behavior checks common macOS locations and macOS path configuration first, then falls back to `/usr/bin/which`:
+Current lookup behavior checks common macOS locations, macOS path configuration, and then the launch environment's `PATH` directly:
 - `/Applications/Docker.app/Contents/Resources/bin/docker`
 - `/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/rdctl`
 - `/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/nerdctl`
@@ -201,12 +201,14 @@ Current lookup behavior checks common macOS locations and macOS path configurati
 - system binary directories
 - directories read from `/etc/paths`
 - directories read from sorted files in `/etc/paths.d`
+- directories from the inherited app process `PATH`
 
 Do not regress the runtime factory back to bare command names only.
 
 Runtime command execution is centralized in `ContainerRuntimeProcessRunner`. Docker and Podman both use it directly, and Rancher Desktop inherits it through `DockerCommandRuntime` with `nerdctl`. Preserve these behaviors:
-- runtime commands wait until the child process completes or fails,
-- command failures preserve combined stdout/stderr for `RuntimeCommandFailureAlert`,
+- runtime commands wait until the child process completes, fails, or reaches its operation-specific timeout,
+- discovery/log commands time out after 10 seconds, start/stop/delete operations after 15 seconds, Podman machine startup after 30 seconds, and Oracle Database Free creation after 60 seconds,
+- command failures and timeouts preserve combined stdout/stderr for `RuntimeCommandFailureAlert`,
 - child processes get an enriched `PATH` that includes the resolved command directory, `/etc/paths`, `/etc/paths.d`, common macOS binary directories, and the inherited app process `PATH`.
 
 Do not bypass `ContainerRuntimeProcessRunner` in concrete runtime adapters.
@@ -243,7 +245,7 @@ Observed patterns:
 
 When adding new failure paths, preserve the existing error-to-message flow instead of inventing a parallel error presentation mechanism.
 For settings persistence, preserve the warning-message flow in `OracleContainerSettingsViewModel`.
-Runtime command failures should surface a `RuntimeCommandFailureAlert` with the command output. Do not add retry buttons for runtime failures unless the behavior is intentionally expanded and tested.
+Runtime command failures and timeouts should surface a `RuntimeCommandFailureAlert` with the command output. Do not add retry buttons for runtime failures unless the behavior is intentionally expanded and tested.
 
 ## Formatting and Style
 

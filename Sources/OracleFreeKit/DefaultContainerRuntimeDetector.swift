@@ -55,7 +55,7 @@ public struct DefaultContainerRuntimeDetector: ContainerRuntimeDetector {
             return candidatePath
         }
 
-        return lookupExecutableOnCurrentPath(named: executableName)
+        return lookupExecutableOnLaunchPath(named: executableName)
     }
 
     static func candidateExecutablePaths(named executableName: String) -> [String] {
@@ -154,28 +154,18 @@ public struct DefaultContainerRuntimeDetector: ContainerRuntimeDetector {
         return directories
     }
 
-    private static func lookupExecutableOnCurrentPath(named executableName: String) -> String? {
-        let process = Process()
-        let outputPipe = Pipe()
+    static func launchPathExecutablePaths(named executableName: String, path: String) -> [String] {
+        path
+            .split(separator: ":")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { "\($0)/\(executableName)" }
+    }
 
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/which")
-        process.arguments = [executableName]
-        process.standardOutput = outputPipe
-        process.standardError = Pipe()
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            return nil
-        }
-
-        guard process.terminationStatus == 0 else {
-            return nil
-        }
-
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        let path = String(decoding: outputData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return path.isEmpty ? nil : path
+    private static func lookupExecutableOnLaunchPath(named executableName: String) -> String? {
+        let fileManager = FileManager.default
+        let launchPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        return launchPathExecutablePaths(named: executableName, path: launchPath)
+            .first(where: { fileManager.isExecutableFile(atPath: $0) })
     }
 }

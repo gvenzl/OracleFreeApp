@@ -65,6 +65,19 @@ enum ContainerRuntimeOperation: Equatable, Sendable {
             return "run container runtime command"
         }
     }
+
+    var timeoutNanoseconds: UInt64 {
+        switch self {
+        case .createContainer:
+            return 60_000_000_000
+        case .startMachine:
+            return 30_000_000_000
+        case .startContainer, .stopContainer, .deleteContainer, .deleteVolume:
+            return 15_000_000_000
+        case .listContainers, .containerLogs, .listMachines, .unknown:
+            return 10_000_000_000
+        }
+    }
 }
 
 struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
@@ -88,6 +101,10 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
     var errorDescription: String? {
         if isMissingRuntimeCommand {
             return "Unable to find \(runtimeName)'s command line tool. Install \(runtimeName) or choose another container runtime."
+        }
+
+        if isTimeout {
+            return "Timed out while trying to \(operation.actionDescription) with \(runtimeName)."
         }
 
         if isRuntimeConnectionFailure {
@@ -136,6 +153,11 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
             || normalizedMessage.contains("is the docker daemon running")
             || normalizedMessage.contains("podman machine")
             || normalizedMessage.contains("docker daemon is not running")
+    }
+
+    private var isTimeout: Bool {
+        normalizedMessage.contains("timed out")
+            || normalizedMessage.contains("timeout")
     }
 
     private var isPortConflict: Bool {

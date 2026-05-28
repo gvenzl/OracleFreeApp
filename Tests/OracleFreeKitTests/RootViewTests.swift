@@ -388,7 +388,7 @@ struct RootViewTests {
         let output = String(describing: view.body)
 
         #expect(output.contains("Unable to load Podman machines"))
-        #expect(output.contains("Unable to load Podman machines with Podman"))
+        #expect(output.contains("Timed out while trying to load Podman machines with Podman"))
         #expect(!output.contains("Retry"))
     }
 

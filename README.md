@@ -13,7 +13,7 @@ Oracle Free App is a macOS app for running Oracle Database Free in a local conta
 
 Podman machine management is only used for Podman. Docker and Rancher Desktop go directly to the Oracle Database Free lifecycle view.
 
-The app resolves runtime commands by checking common macOS install locations, macOS path configuration files, and then the launch environment's `PATH`. This keeps packaged/Finder launches from depending solely on a terminal shell configuration. Runtime commands wait until the underlying Docker, Podman, or Rancher Desktop command exits; failed commands show a dialog with the command output.
+The app resolves runtime commands by checking common macOS install locations, macOS path configuration files, and then the launch environment's `PATH`. This keeps packaged/Finder launches from depending solely on a terminal shell configuration. Runtime commands wait until the underlying Docker, Podman, or Rancher Desktop command exits or reaches an operation-specific timeout; failed and timed-out commands show a dialog with the command output.
 
 ## Running Locally
 
@@ -74,9 +74,9 @@ On launch, the app detects installed runtimes. If multiple runtimes are availabl
 
 Runtime detection records the resolved executable paths and reuses those paths for later container commands. Current lookup locations include Docker.app, Rancher Desktop.app, `~/.rd/bin`, the Podman pkg installer path `/opt/podman/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, standard system binary directories, `/etc/paths`, `/etc/paths.d`, and finally the launch environment's `PATH`.
 
-For Podman, the app loads available Podman machines. A single running default machine is selected automatically. Otherwise, the app shows the machine list or a start button for a stopped machine. While a stopped Podman machine is starting, the start button is disabled until the command completes or fails.
+For Podman, the app loads available Podman machines. A single running default machine is selected automatically. Otherwise, the app shows the machine list or a start button for a stopped machine. While a stopped Podman machine is starting, the start button is disabled until the command completes, fails, or times out.
 
-The app checks the container health status and only marks Oracle Database Free as ready once the runtime reports a healthy container. While the container is starting or after failures, the app can show recent container logs. Runtime command failures are also shown in a dialog with the command output so the user can decide the next recovery step.
+The app checks the container health status and only marks Oracle Database Free as ready once the runtime reports a healthy container. While the container is starting or after failures, the app can show recent container logs. Runtime command failures and timeouts are also shown in a dialog with the command output so the user can decide the next recovery step.
 
 When the app quits or the main window closes, it attempts to stop the Oracle Database Free container.
 
@@ -143,7 +143,7 @@ podman ps
 
 **Runtime command failed**
 
-Runtime commands for Docker, Podman, and Rancher Desktop wait until the selected runtime command completes or fails. If a command fails, the app shows the command output in a dialog. Use that output with the selected runtime's own CLI to decide the next recovery step:
+Runtime commands for Docker, Podman, and Rancher Desktop wait until the selected runtime command completes, fails, or reaches its operation-specific timeout. Discovery and log commands use 10 seconds, start/stop/delete operations use 15 seconds, Podman machine startup uses 30 seconds, and Oracle Database Free creation uses 60 seconds. If a command fails or times out, the app shows the command output in a dialog. Use that output with the selected runtime's own CLI to decide the next recovery step:
 
 ```bash
 docker ps

@@ -1,11 +1,15 @@
+import Darwin
 import Foundation
 
 enum ContainerRuntimeProcessRunner {
     static func runCommand(
         commandPath: String,
         runtimeName: String,
-        arguments: [String]
+        arguments: [String],
+        timeoutNanoseconds: UInt64? = nil
     ) async throws -> Data {
+        let operation = ContainerRuntimeOperation(arguments: arguments)
+        let effectiveTimeoutNanoseconds = timeoutNanoseconds ?? operation.timeoutNanoseconds
         let process = Process()
         let outputPipe = Pipe()
         let errorPipe = Pipe()
@@ -26,18 +30,33 @@ enum ContainerRuntimeProcessRunner {
         } catch {
             throw ContainerRuntimeCommandFailure(
                 runtimeName: runtimeName,
-                operation: ContainerRuntimeOperation(arguments: arguments),
+                operation: operation,
                 message: error.localizedDescription,
                 output: error.localizedDescription
             )
         }
 
-        try await waitForProcess(process)
+        let completed = try await waitForProcess(
+            process,
+            timeoutNanoseconds: effectiveTimeoutNanoseconds
+        )
 
         let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
         let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
         let output = String(decoding: outputData, as: UTF8.self)
         let errorOutput = String(decoding: errorData, as: UTF8.self)
+
+        guard completed else {
+            let timeoutMessage = "Command timed out after \(timeoutDescription(effectiveTimeoutNanoseconds))."
+            let capturedOutput = Self.commandOutput(output: output, errorOutput: errorOutput)
+            let commandOutput = capturedOutput.isEmpty ? timeoutMessage : "\(capturedOutput)\n\(timeoutMessage)"
+            throw ContainerRuntimeCommandFailure(
+                runtimeName: runtimeName,
+                operation: operation,
+                message: timeoutMessage,
+                output: commandOutput
+            )
+        }
 
         guard process.terminationStatus == 0 else {
             let message = Self.failureMessage(
@@ -48,7 +67,7 @@ enum ContainerRuntimeProcessRunner {
             let commandOutput = Self.commandOutput(output: output, errorOutput: errorOutput)
             throw ContainerRuntimeCommandFailure(
                 runtimeName: runtimeName,
-                operation: ContainerRuntimeOperation(arguments: arguments),
+                operation: operation,
                 message: message,
                 output: commandOutput
             )
@@ -57,18 +76,62 @@ enum ContainerRuntimeProcessRunner {
         return outputData
     }
 
-    private static func waitForProcess(_ process: Process) async throws {
+    private static func waitForProcess(
+        _ process: Process,
+        timeoutNanoseconds: UInt64
+    ) async throws -> Bool {
         let pollIntervalNanoseconds: UInt64 = 50_000_000
+        var elapsedNanoseconds: UInt64 = 0
 
         while process.isRunning {
+            if elapsedNanoseconds >= timeoutNanoseconds {
+                await terminateProcess(process)
+                return false
+            }
+
+            let remainingNanoseconds = timeoutNanoseconds - elapsedNanoseconds
+            let sleepNanoseconds = min(pollIntervalNanoseconds, remainingNanoseconds)
+
             do {
-                try await Task.sleep(nanoseconds: pollIntervalNanoseconds)
+                try await Task.sleep(nanoseconds: sleepNanoseconds)
+                elapsedNanoseconds += sleepNanoseconds
             } catch {
                 if process.isRunning {
-                    process.terminate()
+                    await terminateProcess(process)
                 }
                 throw error
             }
+        }
+
+        return true
+    }
+
+    private static func terminateProcess(_ process: Process) async {
+        let pollIntervalNanoseconds: UInt64 = 50_000_000
+        let gracefulExitPolls = 40
+
+        if process.isRunning {
+            process.terminate()
+        }
+
+        for _ in 0..<gracefulExitPolls {
+            guard process.isRunning else {
+                return
+            }
+
+            try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
+        }
+
+        if process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+        }
+
+        for _ in 0..<gracefulExitPolls {
+            guard process.isRunning else {
+                return
+            }
+
+            try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
         }
     }
 
@@ -97,6 +160,20 @@ enum ContainerRuntimeProcessRunner {
         ]
         .filter { !$0.isEmpty }
         .joined(separator: "\n")
+    }
+
+    private static func timeoutDescription(_ timeoutNanoseconds: UInt64) -> String {
+        if timeoutNanoseconds < 1_000_000_000 {
+            return "\(timeoutNanoseconds / 1_000_000) milliseconds"
+        }
+
+        let timeoutSeconds = timeoutNanoseconds / 1_000_000_000
+        if timeoutSeconds >= 60, timeoutSeconds.isMultiple(of: 60) {
+            let timeoutMinutes = timeoutSeconds / 60
+            return "\(timeoutMinutes) minute\(timeoutMinutes == 1 ? "" : "s")"
+        }
+
+        return "\(timeoutSeconds) second\(timeoutSeconds == 1 ? "" : "s")"
     }
 
     private static func commandEnvironment(commandPath: String) -> [String: String] {

@@ -104,12 +104,14 @@ public struct DockerCommandRuntime: ContainerRuntime {
     public static func runCommand(
         commandPath: String,
         runtimeName: String = "Docker",
-        arguments: [String]
+        arguments: [String],
+        timeoutNanoseconds: UInt64? = nil
     ) async throws -> Data {
         try await ContainerRuntimeProcessRunner.runCommand(
             commandPath: commandPath,
             runtimeName: runtimeName,
-            arguments: arguments
+            arguments: arguments,
+            timeoutNanoseconds: timeoutNanoseconds
         )
     }
 }

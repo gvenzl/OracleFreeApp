@@ -141,6 +141,15 @@ struct ContainerRuntimeDetectorTests {
         #expect(candidates.contains("/custom/bin/podman"))
     }
 
+    @Test func launchPathExecutablePathsUseLaunchEnvironmentPathEntries() {
+        let candidates = DefaultContainerRuntimeDetector.launchPathExecutablePaths(
+            named: "podman",
+            path: "/custom/bin:/another/bin"
+        )
+
+        #expect(candidates == ["/custom/bin/podman", "/another/bin/podman"])
+    }
+
     @Test func systemPathDirectoriesReadPathsFileAndSortedPathsDirectoryEntries() throws {
         let fileManager = FileManager.default
         let rootURL = fileManager.temporaryDirectory.appendingPathComponent(

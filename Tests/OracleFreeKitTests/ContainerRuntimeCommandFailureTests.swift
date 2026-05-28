@@ -2,6 +2,31 @@ import Testing
 @testable import OracleFreeKit
 
 struct ContainerRuntimeCommandFailureTests {
+    @Test func runtimeOperationsDefineTimeouts() {
+        #expect(ContainerRuntimeOperation.listContainers.timeoutNanoseconds == 10_000_000_000)
+        #expect(ContainerRuntimeOperation.containerLogs.timeoutNanoseconds == 10_000_000_000)
+        #expect(ContainerRuntimeOperation.listMachines.timeoutNanoseconds == 10_000_000_000)
+        #expect(ContainerRuntimeOperation.unknown.timeoutNanoseconds == 10_000_000_000)
+        #expect(ContainerRuntimeOperation.startContainer.timeoutNanoseconds == 15_000_000_000)
+        #expect(ContainerRuntimeOperation.stopContainer.timeoutNanoseconds == 15_000_000_000)
+        #expect(ContainerRuntimeOperation.deleteContainer.timeoutNanoseconds == 15_000_000_000)
+        #expect(ContainerRuntimeOperation.deleteVolume.timeoutNanoseconds == 15_000_000_000)
+        #expect(ContainerRuntimeOperation.startMachine.timeoutNanoseconds == 30_000_000_000)
+        #expect(ContainerRuntimeOperation.createContainer.timeoutNanoseconds == 60_000_000_000)
+    }
+
+    @Test func commandFailureExplainsTimeouts() {
+        let failure = ContainerRuntimeCommandFailure(
+            runtimeName: "Podman",
+            operation: .listMachines,
+            message: "Command timed out after 30 seconds.",
+            output: "Command timed out after 30 seconds."
+        )
+
+        #expect(failure.errorDescription == "Timed out while trying to load Podman machines with Podman.")
+        #expect(failure.commandOutput == "Command timed out after 30 seconds.")
+    }
+
     @Test func commandFailureExplainsPortConflicts() {
         let failure = ContainerRuntimeCommandFailure(
             runtimeName: "Docker",

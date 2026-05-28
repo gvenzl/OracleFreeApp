@@ -119,12 +119,14 @@ public struct PodmanCommandRuntime: PodmanRuntime {
 
     public static func runPodmanCommand(
         commandPath: String,
-        arguments: [String]
+        arguments: [String],
+        timeoutNanoseconds: UInt64? = nil
     ) async throws -> Data {
         try await ContainerRuntimeProcessRunner.runCommand(
             commandPath: commandPath,
             runtimeName: "Podman",
-            arguments: arguments
+            arguments: arguments,
+            timeoutNanoseconds: timeoutNanoseconds
         )
     }
 }

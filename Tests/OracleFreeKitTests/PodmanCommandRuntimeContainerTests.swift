@@ -214,6 +214,20 @@ struct PodmanCommandRuntimeContainerTests {
         #expect(String(decoding: data, as: UTF8.self) == "done")
     }
 
+    @Test func podmanRuntimeTimesOutUnfinishedCommands() async throws {
+        do {
+            _ = try await PodmanCommandRuntime.runPodmanCommand(
+                commandPath: "/bin/sh",
+                arguments: ["-c", "sleep 1"],
+                timeoutNanoseconds: 10_000_000
+            )
+            Issue.record("Expected command timeout")
+        } catch let failure as ContainerRuntimeCommandFailure {
+            #expect(failure.errorDescription == "Timed out while trying to run container runtime command with Podman.")
+            #expect(failure.commandOutput.contains("Command timed out after"))
+        }
+    }
+
     @Test func podmanRuntimeIncludesCommandOutputInFailures() async throws {
         do {
             _ = try await PodmanCommandRuntime.runPodmanCommand(
