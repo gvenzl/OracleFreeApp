@@ -117,7 +117,7 @@ not Developer ID signed, notarized, or ready for Gatekeeper distribution.
 CI workflows now live in `.github/workflows/`.
 
 - `tests.yml` runs `swift build` and `swift test` on `macos-15`.
-- `build-app.yml` is on-demand only, runs `./script/build_and_run.sh --package` on `macos-15`, and uploads the ad hoc signed, non-notarized app archive as a workflow artifact. When manually dispatching the workflow, enable `publish_release` to publish the DMG directly as a GitHub Release; the release tag is derived from `VERSION` as `v<VERSION>`.
+- `build-app.yml` is on-demand only, packages the app in a read-only `package-app` job on `macos-15`, and uploads the ad hoc signed, non-notarized app archive as a workflow artifact. When manually dispatching the workflow, enable `publish_release` to run a separate `publish-release` job with `contents: write`; the release tag is derived from `VERSION` as `v<VERSION>`.
 
 The build app workflow installs `dmgbuild` inside a local `.venv-dmgbuild` virtual environment before packaging. Do not change it back to `python3 -m pip install --user dmgbuild`; GitHub macOS runners can reject that with Python's externally managed environment protection.
 
@@ -210,6 +210,7 @@ Runtime command execution is centralized in `ContainerRuntimeProcessRunner`. Doc
 - discovery/log commands time out after 10 seconds, start/stop/delete operations after 15 seconds, Podman machine startup after 30 seconds, and Oracle Database Free creation after 60 seconds,
 - timed-out commands that produced stdout and no stderr return that stdout to the normal runtime operation,
 - command failures and timeouts preserve combined stdout/stderr for `RuntimeCommandFailureAlert`,
+- stdout/stderr are collected while the child process runs and final pipe collection must stay nonblocking so inherited pipes from child processes cannot stall the app,
 - child processes get an enriched `PATH` that includes the resolved command directory, `/etc/paths`, `/etc/paths.d`, common macOS binary directories, and the inherited app process `PATH`.
 
 Podman machine discovery also has a narrow injected-runtime tolerance: if a custom command runner
@@ -236,6 +237,10 @@ Default settings are:
 - volume: `oracle-free-data`
 - password: `OracleFree123`
 - environment: `ORACLE_PASSWORD=OracleFree123`
+
+Extra environment variable keys are normalized to uppercase. `ORACLE_PASSWORD` and `ORACLE_PWD`
+are reserved password aliases and must be ignored when building the runtime environment from
+user-provided extra variables; the password field remains the single source of truth.
 
 An empty volume name is meaningful. It means the runtime `run` command must omit the `--volume`
 argument.

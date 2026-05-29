@@ -48,9 +48,24 @@ struct GitHubActionsWorkflowTests {
         #expect(workflow.contains("echo \"app_version=$app_version\" >> \"$GITHUB_OUTPUT\""))
         #expect(workflow.contains("echo \"release_tag=v$app_version\" >> \"$GITHUB_OUTPUT\""))
         #expect(workflow.contains("PACKAGE_IMAGE: dist/Oracle Free App-${{ steps.version.outputs.app_version }}.dmg"))
-        #expect(workflow.contains("RELEASE_TAG: ${{ steps.version.outputs.release_tag }}"))
+        #expect(workflow.contains("release_tag: ${{ steps.version.outputs.release_tag }}"))
+        #expect(workflow.contains("RELEASE_TAG: ${{ needs.package-app.outputs.release_tag }}"))
         #expect(workflow.range(of: "inputs.release_tag") == nil)
         #expect(readVersionIndex < packageIndex)
         #expect(packageIndex < releaseIndex)
+    }
+
+    @Test func buildAppWorkflowUsesWritePermissionOnlyForReleasePublishing() throws {
+        let workflow = try String(
+            contentsOfFile: ".github/workflows/build-app.yml",
+            encoding: .utf8
+        )
+
+        let packageJobIndex = try #require(workflow.range(of: "package-app:")?.lowerBound)
+        let releaseJobIndex = try #require(workflow.range(of: "publish-release:")?.lowerBound)
+
+        #expect(workflow.contains("permissions:\n  contents: read"))
+        #expect(workflow.contains("permissions:\n      contents: write"))
+        #expect(packageJobIndex < releaseJobIndex)
     }
 }

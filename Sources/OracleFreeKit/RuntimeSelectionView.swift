@@ -8,10 +8,10 @@ public protocol RuntimeSelectionViewing: AnyObject {
 }
 
 public struct RuntimeSelectionView<ViewModel: RuntimeSelectionViewing>: View {
-    @State private var viewModel: ViewModel
+    private let viewModel: ViewModel
 
     public init(viewModel: ViewModel) {
-        self._viewModel = State(initialValue: viewModel)
+        self.viewModel = viewModel
     }
 
     public var body: some View {

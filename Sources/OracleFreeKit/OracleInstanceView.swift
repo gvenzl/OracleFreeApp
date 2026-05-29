@@ -29,7 +29,7 @@ public extension OracleInstanceViewing {
 }
 
 public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
-    @State private var viewModel: ViewModel
+    private let viewModel: ViewModel
     @State private var showsDeleteConfirmation = false
     @State private var preservesVolumeOnDelete = false
     @State private var deleteConfirmationVolumeName = ""
@@ -39,7 +39,7 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
         viewModel: ViewModel,
         openConfiguration: @escaping @MainActor () -> Void = {}
     ) {
-        self._viewModel = State(initialValue: viewModel)
+        self.viewModel = viewModel
         self.openConfiguration = openConfiguration
     }
 

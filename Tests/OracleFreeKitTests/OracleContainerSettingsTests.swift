@@ -64,6 +64,28 @@ struct OracleContainerSettingsTests {
         ])
     }
 
+    @Test func settingsTreatOraclePasswordAliasesAsReservedEnvironmentVariableKeys() {
+        let settings = OracleContainerSettings(
+            image: "ghcr.io/gvenzl/oracle-free:slim",
+            containerName: "oracle-dev",
+            hostPort: 11521,
+            volumeName: "oracle-dev-data",
+            password: "LocalPassword123",
+            extraEnvironmentVariables: [
+                ContainerEnvironmentVariable(name: "app_user", value: "demo"),
+                ContainerEnvironmentVariable(name: "oracle_pwd", value: "IgnoredPassword"),
+                ContainerEnvironmentVariable(name: "ORACLE_PASSWORD", value: "IgnoredPassword")
+            ]
+        )
+
+        let configuration = settings.containerConfiguration()
+
+        #expect(configuration.environmentVariables == [
+            ContainerEnvironmentVariable(name: "ORACLE_PASSWORD", value: "LocalPassword123"),
+            ContainerEnvironmentVariable(name: "APP_USER", value: "demo")
+        ])
+    }
+
     @Test func settingsIgnoreBlankEnvironmentVariableKeys() {
         let settings = OracleContainerSettings(
             image: "ghcr.io/gvenzl/oracle-free:slim",

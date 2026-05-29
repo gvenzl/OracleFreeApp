@@ -1,10 +1,10 @@
 import SwiftUI
 
 public struct PodmanMachineReadinessView: View {
-    @State private var viewModel: MachineSelectionViewModel
+    private let viewModel: MachineSelectionViewModel
 
     public init(viewModel: MachineSelectionViewModel) {
-        self._viewModel = State(initialValue: viewModel)
+        self.viewModel = viewModel
     }
 
     @ViewBuilder

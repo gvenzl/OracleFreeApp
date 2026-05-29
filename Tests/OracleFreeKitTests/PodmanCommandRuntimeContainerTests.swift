@@ -310,7 +310,7 @@ struct PodmanCommandRuntimeContainerTests {
         let data = try await PodmanCommandRuntime.runPodmanCommand(
             commandPath: "/bin/sh",
             arguments: ["-c", "printf usable-output; sleep 1"],
-            timeoutNanoseconds: 10_000_000
+            timeoutNanoseconds: 100_000_000
         )
 
         #expect(String(decoding: data, as: UTF8.self) == "usable-output")

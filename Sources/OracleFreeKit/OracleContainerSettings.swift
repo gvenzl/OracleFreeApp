@@ -120,7 +120,7 @@ public struct OracleContainerSettings: Codable, Equatable, Sendable {
             ContainerEnvironmentVariable(name: "ORACLE_PASSWORD", value: password)
         ] + extraEnvironmentVariables.compactMap { variable in
             let name = Self.normalizedEnvironmentVariableName(variable.name)
-            guard !name.isEmpty, name != "ORACLE_PASSWORD" else {
+            guard !name.isEmpty, !Self.isReservedPasswordEnvironmentVariableName(name) else {
                 return nil
             }
 
@@ -144,5 +144,9 @@ public struct OracleContainerSettings: Codable, Equatable, Sendable {
 
     private static func normalizedEnvironmentVariableName(_ name: some StringProtocol) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+
+    private static func isReservedPasswordEnvironmentVariableName(_ name: String) -> Bool {
+        name == "ORACLE_PASSWORD" || name == "ORACLE_PWD"
     }
 }

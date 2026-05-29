@@ -13,6 +13,8 @@ enum ContainerRuntimeProcessRunner {
         let process = Process()
         let outputPipe = Pipe()
         let errorPipe = Pipe()
+        let outputCollector = RuntimePipeOutputCollector(fileHandle: outputPipe.fileHandleForReading)
+        let errorCollector = RuntimePipeOutputCollector(fileHandle: errorPipe.fileHandleForReading)
 
         if commandPath.hasPrefix("/") {
             process.executableURL = URL(fileURLWithPath: commandPath)
@@ -24,10 +26,14 @@ enum ContainerRuntimeProcessRunner {
         process.environment = commandEnvironment(commandPath: commandPath)
         process.standardOutput = outputPipe
         process.standardError = errorPipe
+        outputCollector.start()
+        errorCollector.start()
 
         do {
             try process.run()
         } catch {
+            outputCollector.stopAndCollect()
+            errorCollector.stopAndCollect()
             throw ContainerRuntimeCommandFailure(
                 runtimeName: runtimeName,
                 operation: operation,
@@ -41,8 +47,8 @@ enum ContainerRuntimeProcessRunner {
             timeoutNanoseconds: effectiveTimeoutNanoseconds
         )
 
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+        let outputData = outputCollector.stopAndCollect()
+        let errorData = errorCollector.stopAndCollect()
         let output = String(decoding: outputData, as: UTF8.self)
         let errorOutput = String(decoding: errorData, as: UTF8.self)
 
@@ -217,5 +223,74 @@ enum ContainerRuntimeProcessRunner {
 
         environment["PATH"] = uniquePathDirectories.joined(separator: ":")
         return environment
+    }
+}
+
+private final class RuntimePipeOutputCollector: @unchecked Sendable {
+    private let fileHandle: FileHandle
+    private let queue = DispatchQueue(label: "com.oraclefreeapp.runtime-pipe-output")
+    private var data = Data()
+
+    init(fileHandle: FileHandle) {
+        self.fileHandle = fileHandle
+    }
+
+    func start() {
+        fileHandle.readabilityHandler = { [weak self] fileHandle in
+            let availableData = fileHandle.availableData
+            guard !availableData.isEmpty else {
+                return
+            }
+
+            self?.append(availableData)
+        }
+    }
+
+    @discardableResult
+    func stopAndCollect() -> Data {
+        fileHandle.readabilityHandler = nil
+        let drainedData = drainAvailableDataWithoutBlocking()
+
+        return queue.sync {
+            data.append(drainedData)
+            return data
+        }
+    }
+
+    private func append(_ chunk: Data) {
+        queue.async {
+            self.data.append(chunk)
+        }
+    }
+
+    private func drainAvailableDataWithoutBlocking() -> Data {
+        let fileDescriptor = fileHandle.fileDescriptor
+        let existingFlags = fcntl(fileDescriptor, F_GETFL)
+        guard existingFlags >= 0 else {
+            return Data()
+        }
+
+        _ = fcntl(fileDescriptor, F_SETFL, existingFlags | O_NONBLOCK)
+        defer {
+            _ = fcntl(fileDescriptor, F_SETFL, existingFlags)
+        }
+
+        var drainedData = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+
+        while true {
+            let bytesRead = read(fileDescriptor, &buffer, buffer.count)
+            if bytesRead > 0 {
+                drainedData.append(buffer, count: bytesRead)
+            } else if bytesRead == 0 {
+                break
+            } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                break
+            } else {
+                break
+            }
+        }
+
+        return drainedData
     }
 }

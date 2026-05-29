@@ -171,7 +171,7 @@ struct DockerCommandRuntimeContainerTests {
         let data = try await DockerCommandRuntime.runCommand(
             commandPath: "/bin/sh",
             arguments: ["-c", "printf usable-output; sleep 1"],
-            timeoutNanoseconds: 10_000_000
+            timeoutNanoseconds: 100_000_000
         )
 
         #expect(String(decoding: data, as: UTF8.self) == "usable-output")
@@ -182,7 +182,7 @@ struct DockerCommandRuntimeContainerTests {
             _ = try await DockerCommandRuntime.runCommand(
                 commandPath: "/bin/sh",
                 arguments: ["-c", "printf usable-output; printf warning >&2; sleep 1"],
-                timeoutNanoseconds: 10_000_000
+                timeoutNanoseconds: 100_000_000
             )
             Issue.record("Expected command timeout")
         } catch let failure as ContainerRuntimeCommandFailure {

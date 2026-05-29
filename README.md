@@ -53,6 +53,8 @@ Open **Configuration** from the main view or menu bar item to change the image, 
 
 Configuration changes are persisted in a JSON file under the user's Application Support folder and are reloaded on the next app start.
 
+Extra environment variable keys are uppercased before they are passed to the runtime. `ORACLE_PASSWORD` and `ORACLE_PWD` are reserved for the password field, so user-provided extra variables with either name are ignored when the container command is built.
+
 If the volume name is empty, the app does not pass a `--volume` option to the runtime. When deleting Oracle Database Free and a volume is configured, the delete dialog lets you choose whether to preserve that volume or delete it alongside the container.
 
 ## Connection Details
@@ -117,7 +119,7 @@ GitHub Actions workflows are defined under `.github/workflows/`:
 - `tests.yml` runs `swift build` and `swift test`.
 - `build-app.yml` is on-demand only, runs `./script/build_and_run.sh --package`, and uploads the ad hoc signed, non-notarized app archive as an artifact. When manually dispatching the workflow, enable `publish_release` to publish the DMG directly as a GitHub Release; the release tag is derived from `VERSION` as `v<VERSION>`.
 
-Both workflows run on `macos-15`.
+The packaging job runs on `macos-15` with read-only repository permissions. The optional release publishing job runs separately with write permission only when `publish_release` is enabled.
 
 ## Troubleshooting
 
@@ -146,6 +148,8 @@ podman ps
 **Runtime command failed**
 
 Runtime commands for Docker, Podman, and Rancher Desktop wait until the selected runtime command completes, fails, or reaches its operation-specific timeout. Discovery and log commands use 10 seconds, start/stop/delete operations use 15 seconds, Podman machine startup uses 30 seconds, and Oracle Database Free creation uses 60 seconds. If a command times out after writing standard output and no standard error, the app passes that output to the normal operation. If a command fails or times out without usable output, the app shows the command output in a dialog. Use that output with the selected runtime's own CLI to decide the next recovery step:
+
+The app captures runtime stdout and stderr while commands are running and uses a nonblocking final drain when a command exits or times out. This prevents a child process that inherited stdout or stderr from keeping the app stuck after the main runtime command has already completed.
 
 ```bash
 docker ps
