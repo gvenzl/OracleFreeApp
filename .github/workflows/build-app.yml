@@ -118,6 +118,7 @@ jobs:
           fi
 
           gh release create "$RELEASE_TAG" "$RELEASE_ASSET" \
+            --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "$RELEASE_NAME" \
             --notes "$RELEASE_NOTES"

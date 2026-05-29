@@ -68,4 +68,17 @@ struct GitHubActionsWorkflowTests {
         #expect(workflow.contains("permissions:\n      contents: write"))
         #expect(packageJobIndex < releaseJobIndex)
     }
+
+    @Test func buildAppWorkflowPublishesReleaseWithoutRequiringGitCheckout() throws {
+        let workflow = try String(
+            contentsOfFile: ".github/workflows/build-app.yml",
+            encoding: .utf8
+        )
+
+        let downloadIndex = try #require(workflow.range(of: "uses: actions/download-artifact@v4")?.lowerBound)
+        let releaseIndex = try #require(workflow.range(of: "gh release create \"$RELEASE_TAG\"")?.lowerBound)
+
+        #expect(workflow.contains("--repo \"$GITHUB_REPOSITORY\""))
+        #expect(downloadIndex < releaseIndex)
+    }
 }
