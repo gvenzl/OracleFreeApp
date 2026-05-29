@@ -47,6 +47,10 @@ enum ContainerRuntimeProcessRunner {
         let errorOutput = String(decoding: errorData, as: UTF8.self)
 
         guard completed else {
+            if hasUsableTimedOutOutput(output: output, errorOutput: errorOutput) {
+                return outputData
+            }
+
             let timeoutMessage = "Command timed out after \(timeoutDescription(effectiveTimeoutNanoseconds))."
             let capturedOutput = Self.commandOutput(output: output, errorOutput: errorOutput)
             let commandOutput = capturedOutput.isEmpty ? timeoutMessage : "\(capturedOutput)\n\(timeoutMessage)"
@@ -160,6 +164,11 @@ enum ContainerRuntimeProcessRunner {
         ]
         .filter { !$0.isEmpty }
         .joined(separator: "\n")
+    }
+
+    private static func hasUsableTimedOutOutput(output: String, errorOutput: String) -> Bool {
+        !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && errorOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private static func timeoutDescription(_ timeoutNanoseconds: UInt64) -> String {

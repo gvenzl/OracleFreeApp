@@ -118,6 +118,84 @@ struct PodmanCommandRuntimeContainerTests {
         ])
     }
 
+    @Test func podmanRuntimeUsesCompleteMachineJsonFromTimedOutMachineList() async throws {
+        let runtime = PodmanCommandRuntime(commandRunner: { arguments in
+            #expect(arguments == ["machine", "list", "--format", "json"])
+            throw ContainerRuntimeCommandFailure(
+                runtimeName: "Podman",
+                operation: .listMachines,
+                message: "Command timed out after 10 seconds.",
+                output: """
+                [
+                  {
+                    "Name": "podman-machine-default",
+                    "Default": false,
+                    "Running": true,
+                    "Starting": false,
+                    "ConnectionName": "podman-machine-default-root"
+                  }
+                ]
+                Command timed out after 10 seconds.
+                """
+            )
+        })
+
+        let machines = try await runtime.discoverMachines()
+
+        #expect(machines == [
+            PodmanMachine(
+                id: "podman-machine-default",
+                name: "podman-machine-default",
+                isRunning: true,
+                isDefault: false,
+                connectionName: "podman-machine-default-root"
+            )
+        ])
+    }
+
+    @Test func podmanRuntimeReportsMachineListTimeoutWhenCapturedJsonIsIncomplete() async {
+        let runtime = PodmanCommandRuntime(commandRunner: { _ in
+            throw ContainerRuntimeCommandFailure(
+                runtimeName: "Podman",
+                operation: .listMachines,
+                message: "Command timed out after 10 seconds.",
+                output: """
+                [
+                  {
+                    "Name": "podman-machine-default",
+                Command timed out after 10 seconds.
+                """
+            )
+        })
+
+        await #expect(throws: ContainerRuntimeCommandFailure.self) {
+            _ = try await runtime.discoverMachines()
+        }
+    }
+
+    @Test func podmanRuntimeDoesNotUseMachineJsonFromNonTimeoutFailures() async {
+        let runtime = PodmanCommandRuntime(commandRunner: { _ in
+            throw ContainerRuntimeCommandFailure(
+                runtimeName: "Podman",
+                operation: .listMachines,
+                message: "permission denied",
+                output: """
+                [
+                  {
+                    "Name": "podman-machine-default",
+                    "Default": true,
+                    "Running": true
+                  }
+                ]
+                """
+            )
+        })
+
+        await #expect(throws: ContainerRuntimeCommandFailure.self) {
+            _ = try await runtime.discoverMachines()
+        }
+    }
+
     @Test func podmanRuntimeCreatesContainerWithConfiguration() async throws {
         let configuration = OracleContainerConfiguration(
             containerName: "oracle-dev",
@@ -226,6 +304,16 @@ struct PodmanCommandRuntimeContainerTests {
             #expect(failure.errorDescription == "Timed out while trying to run container runtime command with Podman.")
             #expect(failure.commandOutput.contains("Command timed out after"))
         }
+    }
+
+    @Test func podmanRuntimeReturnsStandardOutputFromTimedOutCommandsWhenNoErrorWasWritten() async throws {
+        let data = try await PodmanCommandRuntime.runPodmanCommand(
+            commandPath: "/bin/sh",
+            arguments: ["-c", "printf usable-output; sleep 1"],
+            timeoutNanoseconds: 10_000_000
+        )
+
+        #expect(String(decoding: data, as: UTF8.self) == "usable-output")
     }
 
     @Test func podmanRuntimeIncludesCommandOutputInFailures() async throws {

@@ -18,16 +18,24 @@ public struct PodmanCommandRuntime: PodmanRuntime {
     }
 
     public func discoverMachines() async throws -> [PodmanMachine] {
-        let data = try await commandRunner(["machine", "list", "--format", "json"])
-        let machines: [PodmanMachineRecord]
+        let machineRecords: [PodmanMachineRecord]
 
         do {
-            machines = try JSONDecoder().decode([PodmanMachineRecord].self, from: data)
-        } catch {
-            throw ContainerRuntimeDataError.invalidRuntimeJSON(context: "Podman machine list")
+            let data = try await commandRunner(["machine", "list", "--format", "json"])
+            machineRecords = try Self.decodeMachineRecords(from: data)
+        } catch let failure as ContainerRuntimeCommandFailure where failure.operation == .listMachines {
+            guard
+                Self.isTimeoutFailure(failure),
+                let data = Self.completeMachineListJSONData(from: failure.output),
+                let records = try? Self.decodeMachineRecords(from: data)
+            else {
+                throw failure
+            }
+
+            machineRecords = records
         }
 
-        return machines.map {
+        return machineRecords.map {
             PodmanMachine(
                 id: $0.name,
                 name: $0.name,
@@ -128,6 +136,58 @@ public struct PodmanCommandRuntime: PodmanRuntime {
             arguments: arguments,
             timeoutNanoseconds: timeoutNanoseconds
         )
+    }
+
+    private static func decodeMachineRecords(from data: Data) throws -> [PodmanMachineRecord] {
+        do {
+            return try JSONDecoder().decode([PodmanMachineRecord].self, from: data)
+        } catch {
+            throw ContainerRuntimeDataError.invalidRuntimeJSON(context: "Podman machine list")
+        }
+    }
+
+    private static func isTimeoutFailure(_ failure: ContainerRuntimeCommandFailure) -> Bool {
+        let normalizedMessage = failure.message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalizedMessage.contains("timed out") || normalizedMessage.contains("timeout")
+    }
+
+    private static func completeMachineListJSONData(from output: String) -> Data? {
+        guard let startIndex = output.firstIndex(of: "[") else {
+            return nil
+        }
+
+        var depth = 0
+        var isInsideString = false
+        var isEscapingCharacter = false
+        var currentIndex = startIndex
+
+        while currentIndex < output.endIndex {
+            let character = output[currentIndex]
+
+            if isInsideString {
+                if isEscapingCharacter {
+                    isEscapingCharacter = false
+                } else if character == "\\" {
+                    isEscapingCharacter = true
+                } else if character == "\"" {
+                    isInsideString = false
+                }
+            } else if character == "\"" {
+                isInsideString = true
+            } else if character == "[" {
+                depth += 1
+            } else if character == "]" {
+                depth -= 1
+                if depth == 0 {
+                    let endIndex = output.index(after: currentIndex)
+                    return Data(output[startIndex..<endIndex].utf8)
+                }
+            }
+
+            currentIndex = output.index(after: currentIndex)
+        }
+
+        return nil
     }
 }
 

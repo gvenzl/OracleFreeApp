@@ -78,6 +78,8 @@ For Podman, the app loads available Podman machines. A single running default ma
 
 The app checks the container health status and only marks Oracle Database Free as ready once the runtime reports a healthy container. While the container is starting or after failures, the app can show recent container logs. Runtime command failures and timeouts are also shown in a dialog with the command output so the user can decide the next recovery step.
 
+If a runtime command reaches its timeout after writing standard output and no standard error, the app passes that output to the normal runtime operation instead of discarding it. This keeps delayed process exits from hiding otherwise usable command results. Commands that write standard error or no output still surface the timeout.
+
 When the app quits or the main window closes, it attempts to stop the Oracle Database Free container.
 
 ## Development
@@ -143,7 +145,7 @@ podman ps
 
 **Runtime command failed**
 
-Runtime commands for Docker, Podman, and Rancher Desktop wait until the selected runtime command completes, fails, or reaches its operation-specific timeout. Discovery and log commands use 10 seconds, start/stop/delete operations use 15 seconds, Podman machine startup uses 30 seconds, and Oracle Database Free creation uses 60 seconds. If a command fails or times out, the app shows the command output in a dialog. Use that output with the selected runtime's own CLI to decide the next recovery step:
+Runtime commands for Docker, Podman, and Rancher Desktop wait until the selected runtime command completes, fails, or reaches its operation-specific timeout. Discovery and log commands use 10 seconds, start/stop/delete operations use 15 seconds, Podman machine startup uses 30 seconds, and Oracle Database Free creation uses 60 seconds. If a command times out after writing standard output and no standard error, the app passes that output to the normal operation. If a command fails or times out without usable output, the app shows the command output in a dialog. Use that output with the selected runtime's own CLI to decide the next recovery step:
 
 ```bash
 docker ps

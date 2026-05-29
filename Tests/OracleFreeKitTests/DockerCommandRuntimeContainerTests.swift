@@ -167,6 +167,31 @@ struct DockerCommandRuntimeContainerTests {
         }
     }
 
+    @Test func dockerRuntimeReturnsStandardOutputFromTimedOutCommandsWhenNoErrorWasWritten() async throws {
+        let data = try await DockerCommandRuntime.runCommand(
+            commandPath: "/bin/sh",
+            arguments: ["-c", "printf usable-output; sleep 1"],
+            timeoutNanoseconds: 10_000_000
+        )
+
+        #expect(String(decoding: data, as: UTF8.self) == "usable-output")
+    }
+
+    @Test func dockerRuntimeKeepsTimeoutFailuresWhenTimedOutCommandsWriteStandardError() async throws {
+        do {
+            _ = try await DockerCommandRuntime.runCommand(
+                commandPath: "/bin/sh",
+                arguments: ["-c", "printf usable-output; printf warning >&2; sleep 1"],
+                timeoutNanoseconds: 10_000_000
+            )
+            Issue.record("Expected command timeout")
+        } catch let failure as ContainerRuntimeCommandFailure {
+            #expect(failure.commandOutput.contains("usable-output"))
+            #expect(failure.commandOutput.contains("warning"))
+            #expect(failure.commandOutput.contains("Command timed out after"))
+        }
+    }
+
     @Test func dockerRuntimeIncludesCommandOutputInFailures() async throws {
         do {
             _ = try await DockerCommandRuntime.runCommand(

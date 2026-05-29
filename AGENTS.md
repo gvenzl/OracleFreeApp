@@ -208,8 +208,14 @@ Do not regress the runtime factory back to bare command names only.
 Runtime command execution is centralized in `ContainerRuntimeProcessRunner`. Docker and Podman both use it directly, and Rancher Desktop inherits it through `DockerCommandRuntime` with `nerdctl`. Preserve these behaviors:
 - runtime commands wait until the child process completes, fails, or reaches its operation-specific timeout,
 - discovery/log commands time out after 10 seconds, start/stop/delete operations after 15 seconds, Podman machine startup after 30 seconds, and Oracle Database Free creation after 60 seconds,
+- timed-out commands that produced stdout and no stderr return that stdout to the normal runtime operation,
 - command failures and timeouts preserve combined stdout/stderr for `RuntimeCommandFailureAlert`,
 - child processes get an enriched `PATH` that includes the resolved command directory, `/etc/paths`, `/etc/paths.d`, common macOS binary directories, and the inherited app process `PATH`.
+
+Podman machine discovery also has a narrow injected-runtime tolerance: if a custom command runner
+throws a timeout failure for `podman machine list --format json` but includes a complete JSON array,
+`PodmanCommandRuntime` parses that captured JSON and proceeds. This mirrors the shared process-runner
+behavior for real command execution.
 
 Do not bypass `ContainerRuntimeProcessRunner` in concrete runtime adapters.
 
