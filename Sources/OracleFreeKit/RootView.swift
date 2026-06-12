@@ -6,23 +6,37 @@ public struct RootView<OracleViewModel: OracleInstanceViewing>: View {
     private let runtimeSelectionViewModel: RuntimeSelectionViewModel
     private let oracleInstanceViewModel: OracleViewModel
     private let openConfiguration: @MainActor () -> Void
+    @Binding private var debugLoggingEnabled: Bool
 
     public init(
         appViewModel: AppViewModel,
         selectionViewModel: MachineSelectionViewModel,
         runtimeSelectionViewModel: RuntimeSelectionViewModel,
         oracleInstanceViewModel: OracleViewModel,
+        debugLoggingEnabled: Binding<Bool> = .constant(false),
         openConfiguration: @escaping @MainActor () -> Void = {}
     ) {
         self.appViewModel = appViewModel
         self.selectionViewModel = selectionViewModel
         self.runtimeSelectionViewModel = runtimeSelectionViewModel
         self.oracleInstanceViewModel = oracleInstanceViewModel
+        self._debugLoggingEnabled = debugLoggingEnabled
         self.openConfiguration = openConfiguration
     }
 
     @ViewBuilder
     public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Enable Debug Logging", isOn: $debugLoggingEnabled)
+                .help("Write debug logs to Downloads")
+
+            content
+        }
+        .padding()
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch appViewModel.status {
         case .loading:
             Text("Loading runtimes")
@@ -31,10 +45,8 @@ public struct RootView<OracleViewModel: OracleInstanceViewing>: View {
                 Text("Runtime unavailable")
                 Text(message)
             }
-            .padding()
         case let .runtimeAvailability(status):
             runtimeAvailabilityView(for: status)
-                .padding()
         }
     }
 

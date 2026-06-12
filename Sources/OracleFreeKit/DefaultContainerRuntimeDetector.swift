@@ -12,16 +12,28 @@ public struct DefaultContainerRuntimeDetector: ContainerRuntimeDetector {
     }
 
     public func detectInstalledRuntimes() async throws -> ContainerRuntimeInstallationStatus {
+        OracleDebugLogger.shared.log("Runtime detection started", metadata: [
+            "supportedRuntimes": ContainerRuntimeKind.allCases.map(\.displayName).joined(separator: ", ")
+        ])
         var executablePathsByRuntime: [ContainerRuntimeKind: ContainerRuntimeExecutablePaths] = [:]
         let installedRuntimes = ContainerRuntimeKind.allCases.compactMap { runtime -> ContainerRuntimeKind? in
             var pathsByExecutableName: [String: String] = [:]
 
             for executableName in runtime.requiredExecutableNames {
                 guard let path = lookupExecutableNamed(executableName) else {
+                    OracleDebugLogger.shared.log("Runtime executable missing", metadata: [
+                        "runtime": runtime.displayName,
+                        "executable": executableName
+                    ])
                     return nil
                 }
 
                 pathsByExecutableName[executableName] = path
+                OracleDebugLogger.shared.log("Runtime executable found", metadata: [
+                    "runtime": runtime.displayName,
+                    "executable": executableName,
+                    "path": path
+                ])
             }
 
             executablePathsByRuntime[runtime] = ContainerRuntimeExecutablePaths(
@@ -32,14 +44,25 @@ public struct DefaultContainerRuntimeDetector: ContainerRuntimeDetector {
 
         switch installedRuntimes.count {
         case 0:
+            OracleDebugLogger.shared.log("Runtime detection completed", metadata: [
+                "status": "noSupportedRuntimeInstalled"
+            ])
             return .noSupportedRuntimeInstalled
         case 1:
             let runtime = installedRuntimes[0]
+            OracleDebugLogger.shared.log("Runtime detection completed", metadata: [
+                "status": "oneRuntimeAvailable",
+                "runtime": runtime.displayName
+            ])
             return .oneRuntimeAvailable(
                 runtime,
                 executablePaths: executablePathsByRuntime[runtime] ?? .empty
             )
         default:
+            OracleDebugLogger.shared.log("Runtime detection completed", metadata: [
+                "status": "multipleRuntimesAvailable",
+                "runtimes": installedRuntimes.map(\.displayName).joined(separator: ", ")
+            ])
             return .multipleRuntimesAvailable(
                 installedRuntimes,
                 executablePathsByRuntime: executablePathsByRuntime
@@ -49,7 +72,13 @@ public struct DefaultContainerRuntimeDetector: ContainerRuntimeDetector {
 
     static func defaultLookupExecutable(named executableName: String) -> String? {
         let fileManager = FileManager.default
-        if let candidatePath = candidateExecutablePaths(named: executableName).first(where: {
+        let candidates = candidateExecutablePaths(named: executableName)
+        OracleDebugLogger.shared.log("Looking up runtime executable", metadata: [
+            "executable": executableName,
+            "candidateCount": String(candidates.count),
+            "candidates": candidates.joined(separator: ", ")
+        ])
+        if let candidatePath = candidates.first(where: {
             fileManager.isExecutableFile(atPath: $0)
         }) {
             return candidatePath

@@ -5,7 +5,8 @@
 > Oracle container lifecycle management, persisted container settings, readiness/log handling,
 > menu bar actions, unsigned packaging, and resolved executable path handling for packaged app
 > launches. Runtime process execution now uses operation-specific command timeouts, enriched
-> child-process `PATH` handling, and command-output failure dialogs. Use `README.md`
+> child-process `PATH` handling, command-output failure dialogs, stale async result guards,
+> and optional debug logging to `~/Downloads/Oracle Free App Debug.log`. Use `README.md`
 > and `AGENTS.md` for current implementation guidance.
 
 **Date:** 2026-03-31  

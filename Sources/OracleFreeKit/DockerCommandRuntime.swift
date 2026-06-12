@@ -33,10 +33,15 @@ public struct DockerCommandRuntime: ContainerRuntime {
                     try JSONDecoder().decode(DockerContainerRecord.self, from: Data(line.utf8))
                 }
         } catch {
+            OracleDebugLogger.shared.log("Docker-compatible container list JSON decode failed", metadata: [
+                "runtimeCommand": commandPath,
+                "output": output,
+                "error": error.localizedDescription
+            ])
             throw ContainerRuntimeDataError.invalidRuntimeJSON(context: "Docker container list")
         }
 
-        return records.map {
+        let summaries = records.map {
             ContainerSummary(
                 id: $0.id,
                 name: $0.names,
@@ -45,6 +50,12 @@ public struct DockerCommandRuntime: ContainerRuntime {
                 status: $0.status
             )
         }
+        OracleDebugLogger.shared.log("Docker-compatible container list decoded containers", metadata: [
+            "runtimeCommand": commandPath,
+            "containerCount": String(summaries.count),
+            "containers": summaries.map { "\($0.name):state=\($0.state):status=\($0.status)" }.joined(separator: ",")
+        ])
+        return summaries
     }
 
     public func createContainer(configuration: OracleContainerConfiguration) async throws {
@@ -73,6 +84,16 @@ public struct DockerCommandRuntime: ContainerRuntime {
 
         arguments.append(configuration.image)
 
+        OracleDebugLogger.shared.log("Docker-compatible create container arguments prepared", metadata: [
+            "runtimeCommand": commandPath,
+            "containerName": configuration.containerName,
+            "image": configuration.image,
+            "hostPort": String(configuration.hostPort),
+            "databasePort": String(configuration.databasePort),
+            "volumeName": volumeName.isEmpty ? "<empty>" : volumeName,
+            "environmentVariableCount": String(configuration.environmentVariables.count),
+            "arguments": arguments.joined(separator: " ")
+        ])
         _ = try await commandRunner(arguments)
     }
 

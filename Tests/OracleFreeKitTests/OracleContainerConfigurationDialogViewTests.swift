@@ -17,6 +17,7 @@ struct OracleContainerConfigurationDialogViewTests {
         #expect(output.contains("Password"))
         #expect(output.contains("TextField"))
         #expect(!output.contains("SecureField"))
+        #expect(!output.contains("Enable Debug Logging"))
         #expect(output.contains("Extra Environment Variables"))
         #expect(output.contains("Key"))
         #expect(output.contains("Value"))

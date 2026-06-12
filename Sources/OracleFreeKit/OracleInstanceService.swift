@@ -46,34 +46,79 @@ public struct OracleInstanceService: OracleInstanceServicing {
     }
 
     public func inspectInstance(configuration: OracleContainerConfiguration) async throws -> OracleInstanceStatus {
+        OracleDebugLogger.shared.log("Inspecting Oracle instance", metadata: [
+            "containerName": configuration.containerName,
+            "image": configuration.image,
+            "hostPort": String(configuration.hostPort),
+            "databasePort": String(configuration.databasePort),
+            "volumeName": configuration.volumeName.isEmpty ? "<empty>" : configuration.volumeName
+        ])
         let containers = try await runtime.listContainers()
+        OracleDebugLogger.shared.log("Container runtime returned containers", metadata: [
+            "containerName": configuration.containerName,
+            "containerCount": String(containers.count),
+            "containers": containers.map { "\($0.name):\($0.state):\($0.status)" }.joined(separator: " | ")
+        ])
 
         guard let container = containers.first(where: { $0.name == configuration.containerName }) else {
+            OracleDebugLogger.shared.log("Oracle instance missing", metadata: [
+                "containerName": configuration.containerName
+            ])
             return .missing
         }
 
         switch container.state.lowercased() {
         case "running":
             if Self.isReadyStatus(container.status) {
+                OracleDebugLogger.shared.log("Oracle instance ready", metadata: [
+                    "containerName": configuration.containerName,
+                    "containerState": container.state,
+                    "containerStatus": container.status
+                ])
                 return .ready(containerDetails(for: container, configuration: configuration))
             }
+            OracleDebugLogger.shared.log("Oracle instance running but not ready", metadata: [
+                "containerName": configuration.containerName,
+                "containerState": container.state,
+                "containerStatus": container.status
+            ])
             return .running(containerDetails(for: container, configuration: configuration))
         case "exited", "stopped", "created":
+            OracleDebugLogger.shared.log("Oracle instance stopped", metadata: [
+                "containerName": configuration.containerName,
+                "containerState": container.state,
+                "containerStatus": container.status
+            ])
             return .stopped(containerDetails(for: container, configuration: configuration))
         default:
+            OracleDebugLogger.shared.log("Oracle instance state treated as stopped", metadata: [
+                "containerName": configuration.containerName,
+                "containerState": container.state,
+                "containerStatus": container.status
+            ])
             return .stopped(containerDetails(for: container, configuration: configuration))
         }
     }
 
     public func createInstance(configuration: OracleContainerConfiguration) async throws {
+        OracleDebugLogger.shared.log("Creating Oracle instance", metadata: [
+            "containerName": configuration.containerName,
+            "image": configuration.image
+        ])
         try await runtime.createContainer(configuration: configuration)
     }
 
     public func startInstance(configuration: OracleContainerConfiguration) async throws {
+        OracleDebugLogger.shared.log("Starting Oracle instance", metadata: [
+            "containerName": configuration.containerName
+        ])
         try await runtime.startContainer(named: configuration.containerName)
     }
 
     public func stopInstance(configuration: OracleContainerConfiguration) async throws {
+        OracleDebugLogger.shared.log("Stopping Oracle instance", metadata: [
+            "containerName": configuration.containerName
+        ])
         try await runtime.stopContainer(named: configuration.containerName)
     }
 
@@ -82,16 +127,27 @@ public struct OracleInstanceService: OracleInstanceServicing {
     }
 
     public func deleteInstance(configuration: OracleContainerConfiguration, preservesVolume: Bool) async throws {
+        OracleDebugLogger.shared.log("Deleting Oracle instance", metadata: [
+            "containerName": configuration.containerName,
+            "volumeName": configuration.volumeName.isEmpty ? "<empty>" : configuration.volumeName,
+            "preservesVolume": String(preservesVolume)
+        ])
         try await runtime.deleteContainer(named: configuration.containerName)
 
         let volumeName = configuration.volumeName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !preservesVolume, !volumeName.isEmpty {
+            OracleDebugLogger.shared.log("Deleting Oracle instance volume", metadata: [
+                "volumeName": volumeName
+            ])
             try await runtime.deleteVolume(named: volumeName)
         }
     }
 
     public func containerLogs(configuration: OracleContainerConfiguration) async throws -> String {
-        try await runtime.containerLogs(named: configuration.containerName)
+        OracleDebugLogger.shared.log("Loading Oracle container logs", metadata: [
+            "containerName": configuration.containerName
+        ])
+        return try await runtime.containerLogs(named: configuration.containerName)
     }
 
     private func containerDetails(

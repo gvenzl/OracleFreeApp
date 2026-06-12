@@ -21,6 +21,7 @@ public struct PodmanCommandRuntime: PodmanRuntime {
         let machineRecords: [PodmanMachineRecord]
 
         do {
+            OracleDebugLogger.shared.log("Podman machine discovery requested")
             let data = try await commandRunner(["machine", "list", "--format", "json"])
             machineRecords = try Self.decodeMachineRecords(from: data)
         } catch let failure as ContainerRuntimeCommandFailure where failure.operation == .listMachines {
@@ -29,13 +30,20 @@ public struct PodmanCommandRuntime: PodmanRuntime {
                 let data = Self.completeMachineListJSONData(from: failure.output),
                 let records = try? Self.decodeMachineRecords(from: data)
             else {
+                OracleDebugLogger.shared.log("Podman machine discovery failed", metadata: [
+                    "error": failure.localizedDescription,
+                    "output": failure.output
+                ])
                 throw failure
             }
 
+            OracleDebugLogger.shared.log("Podman machine discovery used complete JSON from timed-out output", metadata: [
+                "machineCount": String(records.count)
+            ])
             machineRecords = records
         }
 
-        return machineRecords.map {
+        let machines = machineRecords.map {
             PodmanMachine(
                 id: $0.name,
                 name: $0.name,
@@ -44,9 +52,17 @@ public struct PodmanCommandRuntime: PodmanRuntime {
                 connectionName: $0.connectionName ?? $0.name
             )
         }
+        OracleDebugLogger.shared.log("Podman machine discovery decoded machines", metadata: [
+            "machineCount": String(machines.count),
+            "machines": machines.map { "\($0.name):running=\($0.isRunning):default=\($0.isDefault)" }.joined(separator: ",")
+        ])
+        return machines
     }
 
     public func startMachine(named name: String) async throws {
+        OracleDebugLogger.shared.log("Podman machine start requested", metadata: [
+            "machineName": name
+        ])
         _ = try await commandRunner(["machine", "start", name])
     }
 
@@ -57,10 +73,14 @@ public struct PodmanCommandRuntime: PodmanRuntime {
         do {
             containers = try JSONDecoder().decode([PodmanContainerRecord].self, from: data)
         } catch {
+            OracleDebugLogger.shared.log("Podman container list JSON decode failed", metadata: [
+                "output": String(decoding: data, as: UTF8.self),
+                "error": error.localizedDescription
+            ])
             throw ContainerRuntimeDataError.invalidRuntimeJSON(context: "Podman container list")
         }
 
-        return containers.map {
+        let summaries = containers.map {
             ContainerSummary(
                 id: $0.id,
                 name: $0.names.first ?? $0.id,
@@ -69,6 +89,11 @@ public struct PodmanCommandRuntime: PodmanRuntime {
                 status: $0.status
             )
         }
+        OracleDebugLogger.shared.log("Podman container list decoded containers", metadata: [
+            "containerCount": String(summaries.count),
+            "containers": summaries.map { "\($0.name):state=\($0.state):status=\($0.status)" }.joined(separator: ",")
+        ])
+        return summaries
     }
 
     public func createContainer(configuration: OracleContainerConfiguration) async throws {
@@ -97,6 +122,15 @@ public struct PodmanCommandRuntime: PodmanRuntime {
 
         arguments.append(configuration.image)
 
+        OracleDebugLogger.shared.log("Podman create container arguments prepared", metadata: [
+            "containerName": configuration.containerName,
+            "image": configuration.image,
+            "hostPort": String(configuration.hostPort),
+            "databasePort": String(configuration.databasePort),
+            "volumeName": volumeName.isEmpty ? "<empty>" : volumeName,
+            "environmentVariableCount": String(configuration.environmentVariables.count),
+            "arguments": arguments.joined(separator: " ")
+        ])
         _ = try await commandRunner(arguments)
     }
 

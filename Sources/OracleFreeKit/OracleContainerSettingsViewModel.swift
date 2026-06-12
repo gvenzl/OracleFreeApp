@@ -22,10 +22,29 @@ public final class OracleContainerSettingsViewModel {
                 error: error
             )
         }
+
+        OracleDebugLogger.shared.configure(isEnabled: settings.debugLoggingEnabled)
+        OracleDebugLogger.shared.log("Container settings loaded", metadata: [
+            "debugLoggingEnabled": String(settings.debugLoggingEnabled),
+            "image": settings.image,
+            "containerName": settings.containerName,
+            "hostPort": String(settings.hostPort),
+            "volumeName": settings.volumeName.isEmpty ? "<empty>" : settings.volumeName,
+            "extraEnvironmentVariableCount": String(settings.extraEnvironmentVariables.count)
+        ])
     }
 
     public func updateSettings(_ settings: OracleContainerSettings) {
         self.settings = settings
+        OracleDebugLogger.shared.configure(isEnabled: settings.debugLoggingEnabled)
+        OracleDebugLogger.shared.log("Container settings updated", metadata: [
+            "debugLoggingEnabled": String(settings.debugLoggingEnabled),
+            "image": settings.image,
+            "containerName": settings.containerName,
+            "hostPort": String(settings.hostPort),
+            "volumeName": settings.volumeName.isEmpty ? "<empty>" : settings.volumeName,
+            "extraEnvironmentVariableCount": String(settings.extraEnvironmentVariables.count)
+        ])
 
         do {
             try store.save(settings: settings)

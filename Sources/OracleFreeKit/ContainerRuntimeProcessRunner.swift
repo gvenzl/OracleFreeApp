@@ -15,6 +15,7 @@ enum ContainerRuntimeProcessRunner {
         let errorPipe = Pipe()
         let outputCollector = RuntimePipeOutputCollector(fileHandle: outputPipe.fileHandleForReading)
         let errorCollector = RuntimePipeOutputCollector(fileHandle: errorPipe.fileHandleForReading)
+        let commandLine = ([commandPath] + arguments).joined(separator: " ")
 
         if commandPath.hasPrefix("/") {
             process.executableURL = URL(fileURLWithPath: commandPath)
@@ -28,12 +29,33 @@ enum ContainerRuntimeProcessRunner {
         process.standardError = errorPipe
         outputCollector.start()
         errorCollector.start()
+        OracleDebugLogger.shared.log("Runtime command starting", metadata: [
+            "runtime": runtimeName,
+            "operation": operation.actionDescription,
+            "commandPath": commandPath,
+            "arguments": arguments.joined(separator: " "),
+            "commandLine": commandLine,
+            "timeout": timeoutDescription(effectiveTimeoutNanoseconds),
+            "PATH": process.environment?["PATH"] ?? ""
+        ])
 
         do {
             try process.run()
+            OracleDebugLogger.shared.log("Runtime command launched", metadata: [
+                "runtime": runtimeName,
+                "operation": operation.actionDescription,
+                "pid": String(process.processIdentifier),
+                "commandLine": commandLine
+            ])
         } catch {
             outputCollector.stopAndCollect()
             errorCollector.stopAndCollect()
+            OracleDebugLogger.shared.log("Runtime command failed to launch", metadata: [
+                "runtime": runtimeName,
+                "operation": operation.actionDescription,
+                "commandLine": commandLine,
+                "error": error.localizedDescription
+            ])
             throw ContainerRuntimeCommandFailure(
                 runtimeName: runtimeName,
                 operation: operation,
@@ -54,12 +76,27 @@ enum ContainerRuntimeProcessRunner {
 
         guard completed else {
             if hasUsableTimedOutOutput(output: output, errorOutput: errorOutput) {
+                OracleDebugLogger.shared.log("Runtime command timed out with usable output", metadata: [
+                    "runtime": runtimeName,
+                    "operation": operation.actionDescription,
+                    "commandLine": commandLine,
+                    "stdout": output,
+                    "stderr": errorOutput
+                ])
                 return outputData
             }
 
             let timeoutMessage = "Command timed out after \(timeoutDescription(effectiveTimeoutNanoseconds))."
             let capturedOutput = Self.commandOutput(output: output, errorOutput: errorOutput)
             let commandOutput = capturedOutput.isEmpty ? timeoutMessage : "\(capturedOutput)\n\(timeoutMessage)"
+            OracleDebugLogger.shared.log("Runtime command timed out", metadata: [
+                "runtime": runtimeName,
+                "operation": operation.actionDescription,
+                "commandLine": commandLine,
+                "stdout": output,
+                "stderr": errorOutput,
+                "message": timeoutMessage
+            ])
             throw ContainerRuntimeCommandFailure(
                 runtimeName: runtimeName,
                 operation: operation,
@@ -75,6 +112,15 @@ enum ContainerRuntimeProcessRunner {
                 terminationStatus: process.terminationStatus
             )
             let commandOutput = Self.commandOutput(output: output, errorOutput: errorOutput)
+            OracleDebugLogger.shared.log("Runtime command failed", metadata: [
+                "runtime": runtimeName,
+                "operation": operation.actionDescription,
+                "commandLine": commandLine,
+                "terminationStatus": String(process.terminationStatus),
+                "stdout": output,
+                "stderr": errorOutput,
+                "message": message
+            ])
             throw ContainerRuntimeCommandFailure(
                 runtimeName: runtimeName,
                 operation: operation,
@@ -83,6 +129,14 @@ enum ContainerRuntimeProcessRunner {
             )
         }
 
+        OracleDebugLogger.shared.log("Runtime command completed", metadata: [
+            "runtime": runtimeName,
+            "operation": operation.actionDescription,
+            "commandLine": commandLine,
+            "terminationStatus": String(process.terminationStatus),
+            "stdout": output,
+            "stderr": errorOutput
+        ])
         return outputData
     }
 
@@ -121,6 +175,9 @@ enum ContainerRuntimeProcessRunner {
         let gracefulExitPolls = 40
 
         if process.isRunning {
+            OracleDebugLogger.shared.log("Terminating timed-out runtime command", metadata: [
+                "pid": String(process.processIdentifier)
+            ])
             process.terminate()
         }
 
@@ -133,6 +190,9 @@ enum ContainerRuntimeProcessRunner {
         }
 
         if process.isRunning {
+            OracleDebugLogger.shared.log("Force-killing timed-out runtime command", metadata: [
+                "pid": String(process.processIdentifier)
+            ])
             kill(process.processIdentifier, SIGKILL)
         }
 

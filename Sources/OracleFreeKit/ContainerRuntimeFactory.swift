@@ -18,6 +18,10 @@ public struct DefaultContainerRuntimeFactory: ContainerRuntimeFactory {
         for kind: ContainerRuntimeKind,
         executablePaths: ContainerRuntimeExecutablePaths = .empty
     ) -> any ContainerRuntime {
+        OracleDebugLogger.shared.log("Creating container runtime", metadata: [
+            "runtime": kind.displayName,
+            "executablePaths": String(describing: executablePaths)
+        ])
         switch kind {
         case .docker:
             return DockerCommandRuntime(

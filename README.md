@@ -15,6 +15,8 @@ Podman machine management is only used for Podman. Docker and Rancher Desktop go
 
 The app resolves runtime commands by checking common macOS install locations, macOS path configuration files, and then the launch environment's `PATH`. This keeps packaged/Finder launches from depending solely on a terminal shell configuration. Runtime commands wait until the underlying Docker, Podman, or Rancher Desktop command exits or reaches an operation-specific timeout; failed and timed-out commands show a dialog with the command output.
 
+For hard-to-reproduce runtime issues, enable **Debug Logging** in the main window. It is available even before a runtime is detected. When enabled, the app writes an extensive runtime flow log to `~/Downloads/Oracle Free App Debug.log`, including detection decisions, resolved executable paths, command lines, stdout/stderr, decoded machine/container state, stale async result guards, and app lifecycle events. Password environment assignments are redacted in the log.
+
 ## Running Locally
 
 Use the project script from the repository root:
@@ -48,8 +50,11 @@ The default settings are:
 - Volume: `oracle-free-data`
 - Password: `OracleFree123`
 - Environment: `ORACLE_PASSWORD=OracleFree123`
+- Debug logging: disabled
 
 Open **Configuration** from the main view or menu bar item to change the image, container name, host port, volume name, password, and extra environment variables before creating the container.
+
+Debug logging is controlled from the main window so it can be enabled even when runtime detection fails.
 
 Configuration changes are persisted in a JSON file under the user's Application Support folder and are reloaded on the next app start.
 
@@ -81,6 +86,8 @@ For Podman, the app loads available Podman machines. A single running default ma
 The app checks the container health status and only marks Oracle Database Free as ready once the runtime reports a healthy container. While the container is starting or after failures, the app can show recent container logs. Runtime command failures and timeouts are also shown in a dialog with the command output so the user can decide the next recovery step.
 
 If a runtime command reaches its timeout after writing standard output and no standard error, the app passes that output to the normal runtime operation instead of discarding it. This keeps delayed process exits from hiding otherwise usable command results. Commands that write standard error or no output still surface the timeout.
+
+Runtime and machine state updates are guarded so stale async responses from an earlier runtime selection, Podman machine load, or Oracle lifecycle operation cannot overwrite newer UI state. With debug logging enabled, ignored stale responses are written to the log with their generation metadata.
 
 When the app quits or the main window closes, it attempts to stop the Oracle Database Free container.
 
@@ -129,7 +136,7 @@ Install Docker, Podman, or Rancher Desktop. The app checks common macOS install 
 
 **Rancher Desktop is not offered**
 
-The app currently requires both `rdctl` and `nerdctl` to be available. Rancher Desktop must be installed and configured so its command line tools are available in Rancher Desktop.app, `~/.rd/bin`, or another location the app can resolve.
+The app requires both `rdctl` and `nerdctl` to be available. Rancher Desktop must be installed and configured so its command line tools are available in Rancher Desktop.app, `~/.rd/bin`, or another location the app can resolve.
 
 **Configuration warning on startup or save**
 
@@ -150,6 +157,8 @@ podman ps
 Runtime commands for Docker, Podman, and Rancher Desktop wait until the selected runtime command completes, fails, or reaches its operation-specific timeout. Discovery and log commands use 10 seconds, start/stop/delete operations use 15 seconds, Podman machine startup uses 30 seconds, and Oracle Database Free creation uses 60 seconds. If a command times out after writing standard output and no standard error, the app passes that output to the normal operation. If a command fails or times out without usable output, the app shows the command output in a dialog. Use that output with the selected runtime's own CLI to decide the next recovery step:
 
 The app captures runtime stdout and stderr while commands are running and uses a nonblocking final drain when a command exits or times out. This prevents a child process that inherited stdout or stderr from keeping the app stuck after the main runtime command has already completed.
+
+If the UI appears stale or a runtime operation is hard to diagnose, enable **Debug Logging** in the main window, reproduce the issue, and inspect `~/Downloads/Oracle Free App Debug.log`.
 
 ```bash
 docker ps

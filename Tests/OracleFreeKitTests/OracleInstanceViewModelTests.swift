@@ -123,6 +123,45 @@ struct OracleInstanceViewModelTests {
         #expect(viewModel.status == .running(.default))
     }
 
+    @Test func oracleInstanceViewModelIgnoresStaleCreateCompletionAfterNewerLoadStatus() async throws {
+        let service = SuspendedCreateOracleInstanceService(statusAfterCreate: .ready(.default))
+        let viewModel = Self.makeViewModel(service: service, maximumReadinessChecks: 1)
+
+        let createTask = Task {
+            await viewModel.createInstance()
+        }
+        await service.waitUntilCreateStarted()
+
+        await viewModel.loadStatus()
+        #expect(viewModel.status == .ready(.default))
+
+        await service.finishCreate()
+        await createTask.value
+
+        #expect(viewModel.status == .ready(.default))
+    }
+
+    @Test func oracleInstanceViewModelIgnoresStaleLoadStatusCompletionAfterNewerCreate() async throws {
+        let service = SuspendedInspectOracleInstanceService(
+            firstStatus: .stopped(OracleContainerDetails.default),
+            nextStatus: .ready(OracleContainerDetails.default)
+        )
+        let viewModel = Self.makeViewModel(service: service, maximumReadinessChecks: 1)
+
+        let loadTask = Task {
+            await viewModel.loadStatus()
+        }
+        await service.waitUntilFirstInspectStarted()
+
+        await viewModel.createInstance()
+        #expect(viewModel.status == .ready(OracleContainerDetails.default))
+
+        await service.finishFirstInspect()
+        await loadTask.value
+
+        #expect(viewModel.status == .ready(OracleContainerDetails.default))
+    }
+
     @Test func oracleInstanceViewModelStopsInstanceAndRefreshesStatus() async throws {
         let service = FakeOracleInstanceService(status: .stopped(.default))
         let viewModel = OracleInstanceViewModel(service: service)
@@ -400,4 +439,54 @@ private actor SuspendedCreateOracleInstanceService: OracleInstanceServicing {
     func containerLogs(configuration: OracleContainerConfiguration) async throws -> String {
         ""
     }
+}
+
+private actor SuspendedInspectOracleInstanceService: OracleInstanceServicing {
+    private let firstStatus: OracleInstanceStatus
+    private let nextStatus: OracleInstanceStatus
+    private var isFirstInspect = true
+    private var firstInspectStarted = false
+    private var firstInspectStartedContinuation: CheckedContinuation<Void, Never>?
+    private var finishFirstInspectContinuation: CheckedContinuation<Void, Never>?
+
+    init(firstStatus: OracleInstanceStatus, nextStatus: OracleInstanceStatus) {
+        self.firstStatus = firstStatus
+        self.nextStatus = nextStatus
+    }
+
+    func waitUntilFirstInspectStarted() async {
+        guard !firstInspectStarted else {
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            firstInspectStartedContinuation = continuation
+        }
+    }
+
+    func finishFirstInspect() {
+        finishFirstInspectContinuation?.resume()
+        finishFirstInspectContinuation = nil
+    }
+
+    func inspectInstance(configuration: OracleContainerConfiguration) async throws -> OracleInstanceStatus {
+        if isFirstInspect {
+            isFirstInspect = false
+            await withCheckedContinuation { continuation in
+                finishFirstInspectContinuation = continuation
+                firstInspectStarted = true
+                firstInspectStartedContinuation?.resume()
+                firstInspectStartedContinuation = nil
+            }
+            return firstStatus
+        }
+
+        return nextStatus
+    }
+
+    func createInstance(configuration: OracleContainerConfiguration) async throws {}
+    func startInstance(configuration: OracleContainerConfiguration) async throws {}
+    func stopInstance(configuration: OracleContainerConfiguration) async throws {}
+    func deleteInstance(configuration: OracleContainerConfiguration) async throws {}
+    func containerLogs(configuration: OracleContainerConfiguration) async throws -> String { "" }
 }

@@ -2,20 +2,18 @@
 
 ## Purpose
 
-This file is for agentic coding assistants working in this repository. The highest-value guidance here is pathing, verified commands, and the project-specific Swift conventions already in use.
+This file is for agentic coding assistants working in this repository. The highest-value guidance here is pathing, commands, and project-specific Swift conventions.
 
-## Repository Reality
+## Repository Layout
 
-- The repository root is now the Swift package root.
+- The repository root is the Swift package root.
 - The application code lives directly under the repository root in `Sources/` and `Tests/`.
 - Treat `/Users/gvenzl/git/OracleFreeApp` as the working codebase for build, test, and source edits.
-- Do not use stale nested worktree paths for new work; the repository root is the active project location.
 
 ## Project Overview
 
 This is a Swift Package Manager project targeting macOS 14.
 
-Verified from `Package.swift`:
 - Package name: `OracleFreeApp`
 - Platform: `.macOS(.v14)`
 - Library target: `OracleFreeKit`
@@ -40,10 +38,9 @@ That file wires `AppViewModel`, `RuntimeSelectionViewModel`, `MachineSelectionVi
 `OracleContainerSettingsViewModel`, and `RootView`.
 Prefer putting reusable and test-covered behavior into `OracleFreeKit`, not the executable target, unless the code is truly bootstrap-specific.
 
-## Verified Commands
+## Commands
 
 Run all Swift commands from the repository root.
-These commands were directly verified in this repository.
 
 ### Build
 
@@ -85,8 +82,6 @@ swift test --filter 'OracleFreeKitTests.AppViewModelTests'
 
 ### Cleanup commands
 
-Confirmed available via `swift package --help`:
-
 ```bash
 cd /Users/gvenzl/git/OracleFreeApp
 swift package clean
@@ -114,7 +109,7 @@ not Developer ID signed, notarized, or ready for Gatekeeper distribution.
 
 ### GitHub Actions
 
-CI workflows now live in `.github/workflows/`.
+CI workflows live in `.github/workflows/`.
 
 - `tests.yml` runs `swift build` and `swift test` on `macos-15`.
 - `build-app.yml` is on-demand only, packages the app in a read-only `package-app` job on `macos-15`, and uploads the ad hoc signed, non-notarized app archive as a workflow artifact. When manually dispatching the workflow, enable `publish_release` to run a separate `publish-release` job with `contents: write`; the release tag is derived from `VERSION` as `v<VERSION>`.
@@ -133,9 +128,9 @@ git commit --signoff -m "Commit message"
 
 ## Testing Conventions
 
-This repository uses **Swift Testing**, not XCTest, in the current test suite.
+This repository uses **Swift Testing**, not XCTest.
 
-Observed patterns in `Tests/OracleFreeKitTests/`:
+Patterns in `Tests/OracleFreeKitTests/`:
 - `import Testing`
 - `@Test`
 - `#expect(...)`
@@ -148,7 +143,7 @@ When adding tests, follow the existing framework and syntax instead of introduci
 
 ### View models
 
-View models currently use:
+View models use:
 - `@MainActor`
 - `@Observable`
 - `public final class`
@@ -165,8 +160,7 @@ Prefer value semantics for plain data and runtime adapters unless shared mutable
 
 ### Dependency injection
 
-The codebase already uses explicit dependency injection.
-Observed pattern:
+The codebase uses explicit dependency injection.
 - `AppViewModel` depends on `any ContainerRuntimeDetector`
 - `OracleInstanceService` depends on `any ContainerRuntime`
 - `MachineSelectionViewModel` depends on `any PodmanRuntime`
@@ -184,12 +178,12 @@ absolute command paths when available.
 This matters for packaged/Finder-launched app behavior, where the shell `PATH` is often much
 smaller than an interactive terminal's `PATH`.
 
-Current supported runtime command expectations:
+Supported runtime command expectations:
 - Docker uses `docker`
 - Podman uses `podman`
 - Rancher Desktop requires `rdctl` for detection and uses `nerdctl` for container commands
 
-Current lookup behavior checks common macOS locations, macOS path configuration, and then the launch environment's `PATH` directly:
+Lookup behavior checks common macOS locations, macOS path configuration, and then the launch environment's `PATH` directly:
 - `/Applications/Docker.app/Contents/Resources/bin/docker`
 - `/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/rdctl`
 - `/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/nerdctl`
@@ -211,7 +205,13 @@ Runtime command execution is centralized in `ContainerRuntimeProcessRunner`. Doc
 - timed-out commands that produced stdout and no stderr return that stdout to the normal runtime operation,
 - command failures and timeouts preserve combined stdout/stderr for `RuntimeCommandFailureAlert`,
 - stdout/stderr are collected while the child process runs and final pipe collection must stay nonblocking so inherited pipes from child processes cannot stall the app,
-- child processes get an enriched `PATH` that includes the resolved command directory, `/etc/paths`, `/etc/paths.d`, common macOS binary directories, and the inherited app process `PATH`.
+- child processes get an enriched `PATH` that includes the resolved command directory, `/etc/paths`, `/etc/paths.d`, common macOS binary directories, and the inherited app process `PATH`,
+- command execution logs command lines, stdout/stderr, exit status, timeouts, and process launch details through `OracleDebugLogger` when debug logging is enabled.
+
+Runtime selection and lifecycle view models use generation tokens to ignore stale async results after
+runtime changes, resets, or newer Oracle lifecycle operations. Preserve those guards when refactoring
+`OracleFreeMacOSApp`, `MachineSelectionViewModel`, or `OracleInstanceViewModel`; stale responses must
+not overwrite newer UI state.
 
 Podman machine discovery also has a narrow injected-runtime tolerance: if a custom command runner
 throws a timeout failure for `podman machine list --format json` but includes a complete JSON array,
@@ -237,6 +237,7 @@ Default settings are:
 - volume: `oracle-free-data`
 - password: `OracleFree123`
 - environment: `ORACLE_PASSWORD=OracleFree123`
+- debug logging: disabled
 
 Extra environment variable keys are normalized to uppercase. `ORACLE_PASSWORD` and `ORACLE_PWD`
 are reserved password aliases and must be ignored when building the runtime environment from
@@ -245,11 +246,22 @@ user-provided extra variables; the password field remains the single source of t
 An empty volume name is meaningful. It means the runtime `run` command must omit the `--volume`
 argument.
 
+Debug logging is part of `OracleContainerSettings`. When enabled, `OracleDebugLogger.shared` writes to
+`~/Downloads/Oracle Free App Debug.log`. The log is intentionally verbose enough for remote diagnosis:
+runtime detection, executable paths, command environment, command stdout/stderr, decoded machine and
+container states, settings changes, lifecycle transitions, stale-generation ignores, and shutdown
+handling. Password environment assignments are redacted before writing.
+
+The debug logging control belongs in the main `RootView`, not in
+`OracleContainerConfigurationDialogView`, so users can enable it before or after runtime detection.
+The app bootstrap binds that toggle to `OracleContainerSettingsViewModel.settings.debugLoggingEnabled`
+so the value remains persisted with the rest of the settings.
+
 ## Error Handling Conventions
 
 Error handling is explicit and user-visible.
 
-Observed patterns:
+Patterns:
 - Async calls use `do` / `catch`
 - Errors are mapped to readable messages through `LocalizedError` or `localizedDescription`
 - UI state stores user-facing failures in `RuntimeStatus.failed(message:)`
@@ -262,7 +274,7 @@ Runtime command failures and timeouts should surface a `RuntimeCommandFailureAle
 
 No repo-local formatter or lint configuration was found.
 
-Observed conventions:
+Conventions:
 - 4-space indentation
 - Imports at the top of the file
 - One import per line
@@ -279,7 +291,7 @@ Observed conventions:
 
 ### Types and concurrency
 
-Observed patterns include:
+Patterns include:
 - Explicit protocol existential usage with `any`
 - `Sendable` on cross-concurrency-safe types where appropriate
 - `@Sendable` closures for async command execution dependencies
@@ -289,7 +301,7 @@ Preserve these explicit concurrency and typing choices.
 
 ## Architecture Notes
 
-The current split is intentional:
+The split is intentional:
 - `OracleFreeApp` is the executable bootstrap target.
 - `OracleFreeKit` contains most reusable logic and the code under test.
 
@@ -298,7 +310,7 @@ When deciding where code belongs:
 - Keep `OracleFreeApp` focused on app startup and composition.
 - Avoid moving logic into the executable target if it can live in the library target and be tested there.
 
-Current root flow:
+Root flow:
 - runtime detection via `AppViewModel`
 - runtime selection via `RuntimeSelectionViewModel` when more than one runtime is found
 - Podman machine readiness via `MachineSelectionViewModel` only for Podman
@@ -310,19 +322,6 @@ Current root flow:
 `Package.swift` declares macOS 14.
 Do not assume iOS support, cross-platform support, alternate package managers, or Xcode-specific workflows as the primary workflow.
 Use the SwiftPM workflow that is actually present unless new repo evidence indicates otherwise.
-
-## Tooling and Rule Files Not Present
-
-No evidence was found for these repo-local tools or instruction files:
-- `.cursor/rules/`
-- `.cursorrules`
-- `.github/copilot-instructions.md`
-- `CLAUDE.md`
-- `swiftlint` config
-- `swiftformat` config
-- `Makefile`
-
-Do not reference, rely on, or claim support for nonexistent tooling.
 
 ## Practical Guidance
 
@@ -341,18 +340,10 @@ Before running a single test:
 
 ## Common Mistakes to Avoid
 
-- Running commands from stale nested worktree paths
 - Introducing XCTest conventions into a Swift Testing suite
-- Adding references to SwiftLint, SwiftFormat, Makefile targets, CI jobs, Cursor rules, or Copilot instructions that do not exist here
 - Placing reusable logic in the app bootstrap target when it belongs in `OracleFreeKit`
 - Replacing the current user-visible error mapping with inconsistent error handling paths
 - Dropping resolved executable paths from runtime detection before constructing concrete runtimes
 - Bypassing `ContainerRuntimeProcessRunner` for Docker, Podman, or Rancher Desktop command execution
 - Treating an empty volume name as a request to create/use a default volume
 - Silently ignoring persisted settings load/save failures
-
-## Metadata
-
-- Generated for repository: `/Users/gvenzl/git/OracleFreeApp`
-- Branch: `main`
-- Last reviewed base commit: `5bfe965`

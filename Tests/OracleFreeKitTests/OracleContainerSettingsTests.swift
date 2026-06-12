@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import OracleFreeKit
 
@@ -10,7 +11,25 @@ struct OracleContainerSettingsTests {
         #expect(settings.hostPort == 1521)
         #expect(settings.volumeName == "oracle-free-data")
         #expect(settings.password == "OracleFree123")
+        #expect(settings.debugLoggingEnabled == false)
         #expect(settings.extraEnvironmentVariables == [])
+    }
+
+    @Test func settingsDecodeDebugLoggingAsFalseWhenMissingFromPersistedJson() throws {
+        let data = Data("""
+        {
+          "image": "ghcr.io/gvenzl/oracle-free",
+          "containerName": "oracle-free",
+          "hostPort": 1521,
+          "volumeName": "oracle-free-data",
+          "password": "OracleFree123",
+          "extraEnvironmentVariables": []
+        }
+        """.utf8)
+
+        let settings = try JSONDecoder().decode(OracleContainerSettings.self, from: data)
+
+        #expect(settings.debugLoggingEnabled == false)
     }
 
     @Test func settingsBuildContainerConfigurationWithPasswordAndExtraEnvironment() {

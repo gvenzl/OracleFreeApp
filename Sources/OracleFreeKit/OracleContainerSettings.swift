@@ -4,6 +4,7 @@ public struct OracleContainerSettings: Codable, Equatable, Sendable {
     public var hostPort: Int
     public var volumeName: String
     public var password: String
+    public var debugLoggingEnabled: Bool
     private var normalizedExtraEnvironmentVariables: [ContainerEnvironmentVariable]
     public var extraEnvironmentVariables: [ContainerEnvironmentVariable] {
         get {
@@ -20,13 +21,15 @@ public struct OracleContainerSettings: Codable, Equatable, Sendable {
         hostPort: Int,
         volumeName: String,
         password: String,
-        extraEnvironmentVariables: [ContainerEnvironmentVariable]
+        extraEnvironmentVariables: [ContainerEnvironmentVariable],
+        debugLoggingEnabled: Bool = false
     ) {
         self.image = image
         self.containerName = containerName
         self.hostPort = hostPort
         self.volumeName = volumeName
         self.password = password
+        self.debugLoggingEnabled = debugLoggingEnabled
         self.normalizedExtraEnvironmentVariables = Self.normalizedExtraEnvironmentVariables(extraEnvironmentVariables)
     }
 
@@ -36,6 +39,7 @@ public struct OracleContainerSettings: Codable, Equatable, Sendable {
         case hostPort
         case volumeName
         case password
+        case debugLoggingEnabled
         case extraEnvironmentVariables
     }
 
@@ -50,7 +54,8 @@ public struct OracleContainerSettings: Codable, Equatable, Sendable {
             extraEnvironmentVariables: try container.decode(
                 [ContainerEnvironmentVariable].self,
                 forKey: .extraEnvironmentVariables
-            )
+            ),
+            debugLoggingEnabled: try container.decodeIfPresent(Bool.self, forKey: .debugLoggingEnabled) ?? false
         )
     }
 
@@ -61,6 +66,7 @@ public struct OracleContainerSettings: Codable, Equatable, Sendable {
         try container.encode(hostPort, forKey: .hostPort)
         try container.encode(volumeName, forKey: .volumeName)
         try container.encode(password, forKey: .password)
+        try container.encode(debugLoggingEnabled, forKey: .debugLoggingEnabled)
         try container.encode(extraEnvironmentVariables, forKey: .extraEnvironmentVariables)
     }
 
@@ -70,7 +76,8 @@ public struct OracleContainerSettings: Codable, Equatable, Sendable {
         hostPort: 1521,
         volumeName: "oracle-free-data",
         password: "OracleFree123",
-        extraEnvironmentVariables: []
+        extraEnvironmentVariables: [],
+        debugLoggingEnabled: false
     )
 
     public func containerConfiguration() -> OracleContainerConfiguration {

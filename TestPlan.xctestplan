@@ -1,0 +1,18 @@
+{
+  "configurations" : [
+    {
+      "id" : "2B286C0C-7DE4-4468-8718-042A8EF53070",
+      "name" : "Configuration 1",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "testTimeoutsEnabled" : true
+  },
+  "testTargets" : [
+
+  ],
+  "version" : 1
+}

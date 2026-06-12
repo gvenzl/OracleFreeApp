@@ -49,6 +49,23 @@ struct RootViewTests {
         #expect(output.contains("Install Docker, Podman, or Rancher Desktop, then try again."))
     }
 
+    @Test func rootViewRendersDebugLoggingToggleWhenNoRuntimeIsAvailable() async {
+        let viewModel = AppViewModel(runtimeDetector: PreviewRuntimeDetector(result: .success(.noSupportedRuntimeInstalled)))
+        await viewModel.loadRuntimes()
+        let rootView = RootView(
+            appViewModel: viewModel,
+            selectionViewModel: MachineSelectionViewModel(),
+            runtimeSelectionViewModel: RuntimeSelectionViewModel(availableRuntimes: []),
+            oracleInstanceViewModel: OracleInstanceViewModel(service: PreviewOracleInstanceService(status: .missing)),
+            debugLoggingEnabled: .constant(false)
+        )
+
+        let output = String(describing: rootView.body)
+
+        #expect(output.contains("Enable Debug Logging"))
+        #expect(output.contains("Toggle"))
+    }
+
     @Test func rootViewRendersRuntimeSelectionState() async {
         let runtimeSelectionViewModel = RuntimeSelectionViewModel(availableRuntimes: [.docker, .podman, .rancherDesktop])
         let viewModel = AppViewModel(runtimeDetector: PreviewRuntimeDetector(result: .success(.multipleRuntimesAvailable([.docker, .podman, .rancherDesktop]))))

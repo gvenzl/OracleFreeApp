@@ -188,6 +188,23 @@ struct MachineSelectionViewModelTests {
         #expect(viewModel.status == .noMachinesFound)
     }
 
+    @Test func machineSelectionIgnoresStaleMachineLoadAfterReset() async {
+        let machine = Self.machine(isRunning: true, isDefault: true)
+        let runtime = SuspendedDiscoverPodmanRuntime(machines: [machine])
+        let viewModel = MachineSelectionViewModel(runtime: runtime)
+
+        let loadTask = Task {
+            await viewModel.loadMachines()
+        }
+        await runtime.waitUntilDiscoverStarted()
+        viewModel.reset()
+        await runtime.finishDiscover()
+        await loadTask.value
+
+        #expect(viewModel.selectedMachine == nil)
+        #expect(viewModel.status == .loading)
+    }
+
     @Test func machineSelectionMonitorDetectsSelectedMachineStoppedOutsideApp() async {
         let runningMachine = Self.machine(isRunning: true, isDefault: true)
         let stoppedMachine = Self.machine(isRunning: false, isDefault: true)
@@ -359,6 +376,52 @@ private actor BlockingStartPodmanRuntime: PodmanRuntime {
 
         readyContinuations.forEach { $0.resume() }
     }
+}
+
+private actor SuspendedDiscoverPodmanRuntime: PodmanRuntime {
+    let machines: [PodmanMachine]
+    private var discoverStarted = false
+    private var discoverStartedContinuation: CheckedContinuation<Void, Never>?
+    private var finishDiscoverContinuation: CheckedContinuation<Void, Never>?
+
+    init(machines: [PodmanMachine]) {
+        self.machines = machines
+    }
+
+    func waitUntilDiscoverStarted() async {
+        guard !discoverStarted else {
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            discoverStartedContinuation = continuation
+        }
+    }
+
+    func finishDiscover() {
+        finishDiscoverContinuation?.resume()
+        finishDiscoverContinuation = nil
+    }
+
+    func discoverMachines() async throws -> [PodmanMachine] {
+        await withCheckedContinuation { continuation in
+            finishDiscoverContinuation = continuation
+            discoverStarted = true
+            discoverStartedContinuation?.resume()
+            discoverStartedContinuation = nil
+        }
+
+        return machines
+    }
+
+    func startMachine(named name: String) async throws {}
+    func listContainers() async throws -> [ContainerSummary] { [] }
+    func createContainer(configuration: OracleContainerConfiguration) async throws {}
+    func startContainer(named name: String) async throws {}
+    func stopContainer(named name: String) async throws {}
+    func deleteContainer(named name: String) async throws {}
+    func deleteVolume(named name: String) async throws {}
+    func containerLogs(named name: String) async throws -> String { "" }
 }
 
 private actor MutablePodmanMachineRuntime: PodmanRuntime {
