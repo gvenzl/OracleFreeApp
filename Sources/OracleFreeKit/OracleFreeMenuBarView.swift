@@ -1,11 +1,11 @@
 import SwiftUI
 
 public struct OracleFreeMenuBarView<ViewModel: OracleInstanceViewing>: View {
-    private let viewModel: ViewModel
+    private let viewModel: ViewModel?
     private let openConfiguration: @MainActor () -> Void
 
     public init(
-        viewModel: ViewModel,
+        viewModel: ViewModel?,
         openConfiguration: @escaping @MainActor () -> Void = {}
     ) {
         self.viewModel = viewModel
@@ -15,7 +15,11 @@ public struct OracleFreeMenuBarView<ViewModel: OracleInstanceViewing>: View {
     @ViewBuilder
     public var body: some View {
         Text("Oracle Database Free")
-        Text("Status: \(statusTitle)")
+        if let viewModel {
+            Text("Status: \(statusTitle(for: viewModel.status))")
+        } else {
+            Text("Runtime unavailable")
+        }
 
         Divider()
 
@@ -23,8 +27,15 @@ public struct OracleFreeMenuBarView<ViewModel: OracleInstanceViewing>: View {
             openConfiguration()
         }
 
-        Divider()
+        if let viewModel {
+            Divider()
+            actions(for: viewModel)
+                .disabled(viewModel.isMutating)
+        }
+    }
 
+    @ViewBuilder
+    private func actions(for viewModel: ViewModel) -> some View {
         switch viewModel.status {
         case .missing:
             Button("Create Container") {
@@ -54,8 +65,8 @@ public struct OracleFreeMenuBarView<ViewModel: OracleInstanceViewing>: View {
         }
     }
 
-    private var statusTitle: String {
-        switch viewModel.status {
+    private func statusTitle(for status: OracleInstanceStatus) -> String {
+        switch status {
         case .missing:
             return "Not Created"
         case .creating:

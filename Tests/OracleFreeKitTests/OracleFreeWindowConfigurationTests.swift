@@ -1,4 +1,6 @@
+import AppKit
 import CoreGraphics
+import SwiftUI
 import Testing
 @testable import OracleFreeKit
 
@@ -31,5 +33,20 @@ struct OracleFreeWindowConfigurationTests {
         )
 
         #expect(size == CGSize(width: 900, height: 700))
+    }
+
+    @MainActor
+    @Test func fittingLayoutWrapsLongErrorsAtScreenWidthButKeepsSmallContentNatural() {
+        let short = NSHostingView(rootView: OracleFreeFittingWidthLayout(maximumWidth: 220) {
+            Text("Loading runtimes")
+        })
+        let long = NSHostingView(rootView: OracleFreeFittingWidthLayout(maximumWidth: 220) {
+            Text(String(repeating: "The runtime is unavailable. ", count: 30))
+        })
+
+        #expect(short.fittingSize.width > 0)
+        #expect(short.fittingSize.width < 220)
+        #expect(long.fittingSize.width <= 220)
+        #expect(long.fittingSize.height > short.fittingSize.height)
     }
 }

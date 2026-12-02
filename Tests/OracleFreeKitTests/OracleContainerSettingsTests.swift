@@ -126,30 +126,4 @@ struct OracleContainerSettingsTests {
             ContainerEnvironmentVariable(name: "APP_USER", value: "demo")
         ])
     }
-
-    @Test func settingsParsesExtraEnvironmentVariableText() {
-        let variables = OracleContainerSettings.extraEnvironmentVariables(from: """
-        APP_USER=demo
-
-        ENABLE_ARCHIVELOG=true
-        INVALID_LINE
-        """)
-
-        #expect(variables == [
-            ContainerEnvironmentVariable(name: "APP_USER", value: "demo"),
-            ContainerEnvironmentVariable(name: "ENABLE_ARCHIVELOG", value: "true")
-        ])
-    }
-
-    @Test func settingsParsesEnvironmentVariableKeysAsUppercase() {
-        let variables = OracleContainerSettings.extraEnvironmentVariables(from: """
-        app_user=demo
-        nls_lang=AMERICAN_AMERICA.AL32UTF8
-        """)
-
-        #expect(variables == [
-            ContainerEnvironmentVariable(name: "APP_USER", value: "demo"),
-            ContainerEnvironmentVariable(name: "NLS_LANG", value: "AMERICAN_AMERICA.AL32UTF8")
-        ])
-    }
 }

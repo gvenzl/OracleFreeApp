@@ -2,107 +2,97 @@ import Foundation
 import Testing
 
 struct BuildScriptPackagingTests {
-    @Test func buildScriptDefinesDMGPackageModeAndVersionMetadata() throws {
-        let script = try String(
-            contentsOfFile: "script/build_and_run.sh",
-            encoding: .utf8
-        )
+    @Test(arguments: ["--not-a-mode", "--telemetry"])
+    func invalidModeDoesNotBuildOrStopTheApp(mode: String) async throws {
+        let fixture = try packagingFixture()
+        let result = try await fixture.run("script/build_and_run.sh", [mode])
 
-        #expect(script.contains("VERSION_FILE=\"$ROOT_DIR/VERSION\""))
-        #expect(script.contains("APP_VERSION=\"$(tr -d '[:space:]' < \"$VERSION_FILE\")\""))
-        #expect(script.range(of: #"APP_VERSION="[0-9]"#, options: .regularExpression) == nil)
-        #expect(script.contains("CFBundleShortVersionString"))
-        #expect(script.contains("CFBundleVersion"))
-        #expect(script.contains("BUNDLE_ID=\"com.gvenzl.OracleFreeApp\""))
-        #expect(script.contains("CFBundleIdentifier"))
-        #expect(script.contains("--package|package"))
-        #expect(script.contains("PACKAGE_IMAGE=\"$DIST_DIR/$APP_DISPLAY_NAME-$APP_VERSION.dmg\""))
-        #expect(script.contains("DMG_SETTINGS_FILE=\"$ROOT_DIR/script/dmg_settings.py\""))
-        #expect(script.contains("DMG_BACKGROUND_IMAGE=\"$DIST_DIR/dmg-background.png\""))
-        #expect(script.contains("LEGACY_PACKAGE_ARCHIVE=\"$DIST_DIR/$APP_DISPLAY_NAME-$APP_VERSION-unsigned.zip\""))
-        #expect(script.contains("rm -f \"$LEGACY_PACKAGE_ARCHIVE\""))
-        #expect(script.contains("python3 -m dmgbuild"))
-        #expect(!script.contains("ditto -c -k --norsrc --keepParent"))
+        #expect(result.status == 2)
+        #expect(result.output.contains("usage:"))
+        #expect(try fixture.read("calls").isEmpty)
     }
 
-    @Test func buildScriptSignsCompletedAppBundleBeforePackaging() throws {
-        let script = try String(
-            contentsOfFile: "script/build_and_run.sh",
-            encoding: .utf8
-        )
+    @Test func packageDoesNotRestartOrReplaceTheRunningAppBundle() async throws {
+        let fixture = try packagingFixture()
+        let result = try await fixture.run("script/build_and_run.sh", ["--package"])
 
-        let signCommand = "/usr/bin/codesign --force --deep --sign - \"$APP_BUNDLE\""
-        let signCommandIndex = try #require(script.range(of: signCommand)?.lowerBound)
-        let packageFunctionIndex = try #require(script.range(of: "package_app()")?.lowerBound)
-
-        #expect(signCommandIndex < packageFunctionIndex)
+        #expect(result.status == 0, Comment(rawValue: result.output))
+        #expect(try fixture.read("calls") == "build\nsign\npackage\ncheck\n")
+        #expect(try fixture.read("dist/Oracle Free App.app/running") == "running")
+        #expect(try fixture.read("dist/Oracle Free App-9.8.7.dmg") == "new image")
+        #expect(try fixture.read("dist/Oracle Free App-9.8.7-unsigned.zip") == "legacy ZIP")
+        #expect(try fixture.distEntries() == expectedDistEntries)
     }
 
-    @Test func buildScriptCopiesMenuBarIconPNGBeforeSigning() throws {
-        let script = try String(
-            contentsOfFile: "script/build_and_run.sh",
-            encoding: .utf8
-        )
-        let copyCommand = "cp \"$APP_ICON_PNG_SOURCE\" \"$APP_RESOURCES/OracleFreeAppIcon.png\""
-        let signCommand = "/usr/bin/codesign --force --deep --sign - \"$APP_BUNDLE\""
-        let copyCommandIndex = try #require(script.range(of: copyCommand)?.lowerBound)
-        let signCommandIndex = try #require(script.range(of: signCommand)?.lowerBound)
+    @Test(arguments: ["dmgbuild", "verify"])
+    func failedPackageKeepsPreviousImageAndCleansStaging(failure: String) async throws {
+        let fixture = try packagingFixture()
+        let result = try await fixture.run("script/build_and_run.sh", ["--package"], env: ["FAIL": failure])
 
-        #expect(script.contains("APP_ICON_PNG_SOURCE="))
-        #expect(copyCommandIndex < signCommandIndex)
+        #expect(result.status != 0)
+        let expectedCalls = failure == "dmgbuild" ? "build\nsign\npackage\n" : "build\nsign\npackage\ncheck\n"
+        #expect(try fixture.read("calls") == expectedCalls)
+        #expect(try fixture.read("dist/Oracle Free App-9.8.7.dmg") == "old image")
+        #expect(try fixture.read("dist/Oracle Free App.app/running") == "running")
+        #expect(try fixture.distEntries() == expectedDistEntries)
     }
 
-    @Test func buildScriptStagesApplicationsShortcutInDMG() throws {
-        let script = try String(
-            contentsOfFile: "script/build_and_run.sh",
-            encoding: .utf8
-        )
-
-        let appCopyCommand = "/usr/bin/ditto \"$APP_BUNDLE\" \"$DMG_STAGING_DIR/$APP_DISPLAY_NAME.app\""
-        let backgroundCommand = "/usr/bin/swift \"$ROOT_DIR/script/generate_dmg_background.swift\" \"$DMG_BACKGROUND_IMAGE\""
-        let packageCommand = "python3 -m dmgbuild"
-
-        let appCopyIndex = try #require(script.range(of: appCopyCommand)?.lowerBound)
-        let backgroundCommandIndex = try #require(script.range(of: backgroundCommand)?.lowerBound)
-        let packageCommandIndex = try #require(script.range(of: packageCommand)?.lowerBound)
-
-        #expect(appCopyIndex < backgroundCommandIndex)
-        #expect(backgroundCommandIndex < packageCommandIndex)
-        #expect(script.contains("-D \"background=$DMG_BACKGROUND_IMAGE\""))
-        #expect(!script.contains("ln -s /Applications \"$DMG_STAGING_DIR/Applications\""))
+    private var expectedDistEntries: [String] {
+        ["Oracle Free App-9.8.7-unsigned.zip", "Oracle Free App-9.8.7.dmg", "Oracle Free App.app"]
     }
 
-    @Test func dmgbuildSettingsDefineDragInstallLayout() throws {
-        let settings = try String(
-            contentsOfFile: "script/dmg_settings.py",
-            encoding: .utf8
-        )
-
-        #expect(settings.contains("format = \"UDZO\""))
-        #expect(settings.contains("filesystem = \"HFS+\""))
-        #expect(settings.contains("background = defines[\"background\"]"))
-        #expect(!settings.contains("background = \"builtin-arrow\""))
-        #expect(settings.contains("\"Applications\": \"/Applications\""))
-        #expect(settings.contains("\"Oracle Free App.app\""))
-        #expect(settings.contains("\"Applications\""))
-        #expect(settings.contains("icon_locations"))
-        #expect(settings.contains("window_rect"))
-    }
-
-    @Test func dmgBackgroundGeneratorDrawsCenteredTransparentCurvedArrow() throws {
-        let generator = try String(
-            contentsOfFile: "script/generate_dmg_background.swift",
-            encoding: .utf8
-        )
-
-        #expect(generator.contains("width: 640"))
-        #expect(generator.contains("height: 360"))
-        #expect(generator.contains("withAlphaComponent(0.42)"))
-        #expect(generator.contains("let start = NSPoint(x: 252, y: 194)"))
-        #expect(generator.contains("let control1 = NSPoint(x: 286, y: 272)"))
-        #expect(generator.contains("let control2 = NSPoint(x: 354, y: 272)"))
-        #expect(generator.contains("let end = NSPoint(x: 388, y: 194)"))
-        #expect(generator.contains("curve(to:"))
-        #expect(generator.contains("drawArrowHead"))
+    private func packagingFixture() throws -> ScriptFixture {
+        let fixture = try ScriptFixture()
+        try fixture.copy("script/build_and_run.sh")
+        try fixture.copy("script/read_version.sh")
+        try fixture.write("VERSION", "9.8.7\n")
+        try fixture.write("dist/Oracle Free App.app/running", "running")
+        try fixture.write("dist/Oracle Free App-9.8.7.dmg", "old image")
+        try fixture.write("dist/Oracle Free App-9.8.7-unsigned.zip", "legacy ZIP")
+        try fixture.write("Sources/OracleFreeKit/Resources/OracleFreeAppIcon.icns", "ICNS")
+        try fixture.write("Sources/OracleFreeKit/Resources/OracleFreeAppIcon.png", "PNG")
+        try fixture.copySystemBinary()
+        try fixture.stub("pkill", #"echo stop >> "$CALLS""#)
+        try fixture.stub("open", #"echo open >> "$CALLS""#)
+        try fixture.stub("swift", #"""
+        if [[ $1 == */generate_dmg_background.swift ]]; then
+          echo background > "$2"
+        elif [[ ${2:-} == --show-bin-path ]]; then
+          printf '%s\n' "$PWD/bin"
+        else
+          echo build >> "$CALLS"
+        fi
+        """#)
+        try fixture.stub("codesign", #"""
+        if [[ $1 == --force ]]; then
+          app="${@: -1}"
+          [[ -s "$app/Contents/Resources/OracleFreeAppIcon.icns" ]]
+          [[ -s "$app/Contents/Resources/OracleFreeAppIcon.png" ]]
+          [[ $(/usr/bin/plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist") == 9.8.7 ]]
+          [[ $(/usr/bin/plutil -extract CFBundleVersion raw "$app/Contents/Info.plist") == 9.8.7 ]]
+          touch "$app/Contents/signed"
+          echo sign >> "$CALLS"
+        fi
+        """#)
+        try fixture.stub("python3", #"""
+        if [[ $1 == -m ]]; then
+          echo package >> "$CALLS"
+          for arg do
+            case $arg in
+              app=*) [[ -f "${arg#app=}/Contents/signed" ]];;
+              background=*) [[ -s "${arg#background=}" ]];;
+            esac
+          done
+          printf 'new image' > "${@: -1}"
+          [[ ${FAIL:-} != dmgbuild ]]
+        fi
+        """#)
+        try fixture.write("script/verify_dmg.sh", #"""
+        set -eu
+        echo check >> "$CALLS"
+        [[ -s "$1" ]]
+        [[ ${FAIL:-} != verify ]]
+        """#)
+        return fixture
     }
 }

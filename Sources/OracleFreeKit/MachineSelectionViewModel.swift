@@ -73,7 +73,7 @@ public final class MachineSelectionViewModel {
 
         do {
             let machines = try await runtime.discoverMachines()
-            guard isCurrentGeneration(generation) else {
+            guard isCurrentGeneration(generation), !Task.isCancelled else {
                 OracleDebugLogger.shared.log("Ignoring stale Podman machine load result", metadata: [
                     "generation": String(generation),
                     "currentGeneration": String(configurationGeneration),
@@ -88,11 +88,11 @@ public final class MachineSelectionViewModel {
                 "status": String(describing: status)
             ])
         } catch {
-            guard isCurrentGeneration(generation) else {
+            guard isCurrentGeneration(generation), !Task.isCancelled else {
                 OracleDebugLogger.shared.log("Ignoring stale Podman machine load failure", metadata: [
                     "generation": String(generation),
                     "currentGeneration": String(configurationGeneration),
-                    "error": error.localizedDescription
+                    "errorType": String(describing: type(of: error))
                 ])
                 return
             }
@@ -101,7 +101,7 @@ public final class MachineSelectionViewModel {
             status = .failed(message: message)
             OracleDebugLogger.shared.log("Failed to load Podman machines", metadata: [
                 "generation": String(generation),
-                "message": message
+                "errorType": String(describing: type(of: error))
             ])
         }
     }
@@ -133,7 +133,9 @@ public final class MachineSelectionViewModel {
 
         do {
             try await runtime.startMachine(named: selectedMachine.name)
-            guard isCurrentGeneration(generation) else {
+            guard isCurrentGeneration(generation), !Task.isCancelled else { return }
+            let machines = try await runtime.discoverMachines()
+            guard isCurrentGeneration(generation), !Task.isCancelled else {
                 OracleDebugLogger.shared.log("Ignoring stale Podman machine start result", metadata: [
                     "generation": String(generation),
                     "currentGeneration": String(configurationGeneration),
@@ -141,25 +143,31 @@ public final class MachineSelectionViewModel {
                 ])
                 return
             }
-            let runningMachine = PodmanMachine(
-                id: selectedMachine.id,
-                name: selectedMachine.name,
-                isRunning: true,
-                isDefault: selectedMachine.isDefault,
-                connectionName: selectedMachine.connectionName
-            )
-            markMachineReady(runningMachine)
+            guard let refreshedMachine = machines.first(where: { $0.id == selectedMachine.id }) else {
+                requireMachineSelection(from: machines)
+                return
+            }
+            guard refreshedMachine.isRunning else {
+                self.selectedMachine = refreshedMachine
+                status = .stopped(refreshedMachine)
+                commandFailureAlert = RuntimeCommandFailureAlert(
+                    title: "Podman machine did not start",
+                    message: "Podman completed the start command, but the machine is still stopped."
+                )
+                return
+            }
+            markMachineReady(refreshedMachine)
             OracleDebugLogger.shared.log("Podman machine started", metadata: [
                 "generation": String(generation),
-                "machine": runningMachine.name
+                "machine": refreshedMachine.name
             ])
         } catch {
-            guard isCurrentGeneration(generation) else {
+            guard isCurrentGeneration(generation), !Task.isCancelled else {
                 OracleDebugLogger.shared.log("Ignoring stale Podman machine start failure", metadata: [
                     "generation": String(generation),
                     "currentGeneration": String(configurationGeneration),
                     "machine": selectedMachine.name,
-                    "error": error.localizedDescription
+                    "errorType": String(describing: type(of: error))
                 ])
                 return
             }
@@ -173,7 +181,7 @@ public final class MachineSelectionViewModel {
             OracleDebugLogger.shared.log("Failed to start Podman machine", metadata: [
                 "generation": String(generation),
                 "machine": selectedMachine.name,
-                "message": message
+                "errorType": String(describing: type(of: error))
             ])
         }
     }
@@ -195,7 +203,7 @@ public final class MachineSelectionViewModel {
 
         do {
             let machines = try await runtime.discoverMachines()
-            guard isCurrentGeneration(generation) else {
+            guard isCurrentGeneration(generation), !Task.isCancelled else {
                 OracleDebugLogger.shared.log("Ignoring stale Podman machine refresh result", metadata: [
                     "generation": String(generation),
                     "currentGeneration": String(configurationGeneration),
@@ -206,7 +214,7 @@ public final class MachineSelectionViewModel {
             guard let refreshedMachine = machines.first(where: { machine in
                 machine.id == selectedMachine.id || machine.name == selectedMachine.name
             }) else {
-                updateStatus(for: machines)
+                requireMachineSelection(from: machines)
                 return
             }
 
@@ -219,11 +227,11 @@ public final class MachineSelectionViewModel {
                 "status": String(describing: status)
             ])
         } catch {
-            guard isCurrentGeneration(generation) else {
+            guard isCurrentGeneration(generation), !Task.isCancelled else {
                 OracleDebugLogger.shared.log("Ignoring stale Podman machine refresh failure", metadata: [
                     "generation": String(generation),
                     "currentGeneration": String(configurationGeneration),
-                    "error": error.localizedDescription
+                    "errorType": String(describing: type(of: error))
                 ])
                 return
             }
@@ -247,8 +255,7 @@ public final class MachineSelectionViewModel {
 
     private func updateStatus(for machines: [PodmanMachine]) {
         guard !machines.isEmpty else {
-            selectedMachine = nil
-            status = .noMachinesFound
+            requireMachineSelection(from: machines)
             return
         }
 
@@ -267,8 +274,12 @@ public final class MachineSelectionViewModel {
             return
         }
 
+        requireMachineSelection(from: machines)
+    }
+
+    private func requireMachineSelection(from machines: [PodmanMachine]) {
         selectedMachine = nil
-        status = .selectionRequired(machines)
+        status = machines.isEmpty ? .noMachinesFound : .selectionRequired(machines)
     }
 
     private func markMachineReady(_ machine: PodmanMachine) {

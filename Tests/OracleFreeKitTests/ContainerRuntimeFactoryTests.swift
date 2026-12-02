@@ -60,11 +60,13 @@ struct ContainerRuntimeFactoryTests {
         let runtime = factory.makeRuntime(
             for: .rancherDesktop,
             executablePaths: ContainerRuntimeExecutablePaths(pathsByExecutableName: [
-                "nerdctl": "/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/nerdctl"
+                "nerdctl": "/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/nerdctl",
+                "rdctl": "/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/rdctl"
             ])
         )
 
         let rancherRuntime = try #require(runtime as? RancherDesktopCommandRuntime)
         #expect(rancherRuntime.commandPath == "/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/nerdctl")
+        #expect(rancherRuntime.settingsCommandPath == "/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/rdctl")
     }
 }

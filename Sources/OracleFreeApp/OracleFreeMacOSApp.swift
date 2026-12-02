@@ -6,31 +6,26 @@ import OracleFreeKit
 struct OracleFreeMacOSApp: App {
     @NSApplicationDelegateAdaptor(OracleFreeApplicationDelegate.self) private var appDelegate
     @State private var appViewModel = AppViewModel(runtimeDetector: DefaultContainerRuntimeDetector())
-    @State private var selectionViewModel = MachineSelectionViewModel()
-    @State private var runtimeSelectionViewModel = RuntimeSelectionViewModel(availableRuntimes: ContainerRuntimeKind.allCases)
+    @State private var runtimeSelectionViewModel = RuntimeSelectionViewModel(availableRuntimes: [])
     @State private var containerSettingsViewModel: OracleContainerSettingsViewModel
-    @State private var oracleInstanceViewModel: OracleInstanceViewModel
+    @State private var runtimeSession: RuntimeSessionCoordinator
     @State private var showsConfigurationDialog = false
-    @State private var selectedRuntimeGeneration = 0
-
-    private static let runtimeFactory = DefaultContainerRuntimeFactory()
 
     init() {
         let containerSettingsViewModel = OracleContainerSettingsViewModel()
         self._containerSettingsViewModel = State(initialValue: containerSettingsViewModel)
-        self._oracleInstanceViewModel = State(initialValue: Self.makeOracleInstanceViewModel(
-            for: .podman,
-            containerSettings: containerSettingsViewModel.settings
-        ))
+        self._runtimeSession = State(initialValue: RuntimeSessionCoordinator(settings: containerSettingsViewModel.settings))
     }
 
     var body: some Scene {
         WindowGroup(OracleFreeAppMetadata.displayName, id: OracleFreeWindowID.main) {
             RootView(
                 appViewModel: appViewModel,
-                selectionViewModel: selectionViewModel,
+                selectionViewModel: runtimeSession.machineSelection,
                 runtimeSelectionViewModel: runtimeSelectionViewModel,
-                oracleInstanceViewModel: oracleInstanceViewModel,
+                oracleInstanceViewModel: runtimeSession.instance,
+                activationError: runtimeSession.activationError,
+                canChangeRuntime: runtimeSession.canChangeRuntime,
                 debugLoggingEnabled: Binding {
                     containerSettingsViewModel.settings.debugLoggingEnabled
                 } set: { isEnabled in
@@ -49,7 +44,7 @@ struct OracleFreeMacOSApp: App {
                         containerSettingsViewModel.settings
                     } set: { settings in
                         containerSettingsViewModel.updateSettings(settings)
-                        oracleInstanceViewModel.containerSettings = containerSettingsViewModel.settings
+                        runtimeSession.settings = containerSettingsViewModel.settings
                     }
                 )
             }
@@ -69,27 +64,32 @@ struct OracleFreeMacOSApp: App {
             } message: {
                 Text(containerSettingsViewModel.warningMessage ?? "")
             }
-            .task {
-                OracleDebugLogger.shared.log("App startup task started")
-                configureShutdownHandler()
-                await appViewModel.loadRuntimes()
-                if let runtimeConfiguration = configureRuntimeAfterDetection() {
-                    await loadOracleStatusIfRuntimeIsReady(
-                        runtimeConfiguration.runtime,
-                        generation: runtimeConfiguration.generation
-                    )
+            .alert(
+                runtimeSession.commandFailureAlert?.title ?? "Runtime command failed",
+                isPresented: Binding {
+                    runtimeSession.commandFailureAlert != nil
+                } set: { isPresented in
+                    if !isPresented { runtimeSession.clearCommandFailureAlert() }
                 }
+            ) {
+                Button("OK") { runtimeSession.clearCommandFailureAlert() }
+            } message: {
+                Text(runtimeSession.commandFailureAlert?.message ?? "")
             }
-            .onChange(of: runtimeSelectionViewModel.selectedRuntime) { _, selectedRuntime in
-                guard let selectedRuntime else {
-                    OracleDebugLogger.shared.log("Runtime selection cleared")
-                    return
-                }
-
-                let generation = configureRuntime(selectedRuntime)
-                Task {
-                    await loadOracleStatusIfRuntimeIsReady(selectedRuntime, generation: generation)
-                }
+            .task {
+                let session = runtimeSession
+                appDelegate.shutdownHandler = { await session.stopBeforeTermination() }
+                await appViewModel.loadRuntimes()
+                runtimeSelectionViewModel.updateAvailableRuntimes(availableRuntimes)
+            }
+            .onChange(of: requestedRuntime, initial: true) { _, kind in
+                runtimeSession.selectRuntime(
+                    kind,
+                    executablePaths: kind.map { appViewModel.executablePaths(for: $0) } ?? .empty
+                )
+            }
+            .onChange(of: runtimeSession.machineSelection.status) {
+                runtimeSession.updateMachineSession()
             }
         }
         .defaultSize(
@@ -118,135 +118,32 @@ struct OracleFreeMacOSApp: App {
         }
 
         MenuBarExtra {
-            OracleFreeMenuBarView(
-                viewModel: oracleInstanceViewModel,
-                openConfiguration: {
-                    showsConfigurationDialog = true
-                }
-            )
+            OracleFreeMenuBarView(viewModel: runtimeSession.instance) {
+                showsConfigurationDialog = true
+            }
         } label: {
             OracleFreeMenuBarIcon()
         }
         .menuBarExtraStyle(.menu)
     }
 
-    private func configureRuntimeAfterDetection() -> (runtime: ContainerRuntimeKind, generation: Int)? {
-        guard case let .runtimeAvailability(runtimeAvailability) = appViewModel.status else {
-            return nil
-        }
-
-        switch runtimeAvailability {
+    private var availableRuntimes: [ContainerRuntimeKind] {
+        guard case let .runtimeAvailability(availability) = appViewModel.status else { return [] }
+        switch availability {
         case let .oneRuntimeAvailable(runtime, _):
-            runtimeSelectionViewModel.updateAvailableRuntimes([runtime])
-            let generation = configureRuntime(runtime)
-            return (runtime, generation)
-        case let .multipleRuntimesAvailable(availableRuntimes, _):
-            runtimeSelectionViewModel.updateAvailableRuntimes(availableRuntimes)
-            if let selectedRuntime = runtimeSelectionViewModel.selectedRuntime {
-                let generation = configureRuntime(selectedRuntime)
-                return (selectedRuntime, generation)
-            }
+            return [runtime]
+        case let .multipleRuntimesAvailable(runtimes, _):
+            return runtimes
         case .noSupportedRuntimeInstalled:
-            runtimeSelectionViewModel.updateAvailableRuntimes([])
-            return nil
-        }
-
-        return nil
-    }
-
-    private func configureRuntime(_ runtime: ContainerRuntimeKind) -> Int {
-        selectedRuntimeGeneration += 1
-        let generation = selectedRuntimeGeneration
-        OracleDebugLogger.shared.log("Configuring selected runtime", metadata: [
-            "runtime": runtime.displayName,
-            "generation": String(generation)
-        ])
-        let containerRuntime = Self.runtimeFactory.makeRuntime(
-            for: runtime,
-            executablePaths: appViewModel.executablePaths(for: runtime)
-        )
-        let containerSettings = oracleInstanceViewModel.containerSettings
-        oracleInstanceViewModel = OracleInstanceViewModel(
-            service: OracleInstanceService(runtime: containerRuntime),
-            containerSettings: containerSettings
-        )
-        configureShutdownHandler()
-
-        if let podmanRuntime = containerRuntime as? any PodmanRuntime {
-            let oracleInstanceViewModel = oracleInstanceViewModel
-            selectionViewModel.configure(runtime: podmanRuntime) { _ in
-                guard generation == selectedRuntimeGeneration else {
-                    OracleDebugLogger.shared.log("Ignoring stale Podman machine ready callback", metadata: [
-                        "generation": String(generation),
-                        "currentGeneration": String(selectedRuntimeGeneration)
-                    ])
-                    return
-                }
-
-                Task {
-                    await oracleInstanceViewModel.loadStatus()
-                }
-            }
-            Task {
-                await selectionViewModel.loadMachines()
-            }
-        } else {
-            selectionViewModel.reset()
-        }
-
-        return generation
-    }
-
-    private func loadOracleStatusIfRuntimeIsReady(_ runtime: ContainerRuntimeKind, generation: Int) async {
-        guard generation == selectedRuntimeGeneration else {
-            OracleDebugLogger.shared.log("Skipping stale runtime status load", metadata: [
-                "runtime": runtime.displayName,
-                "generation": String(generation),
-                "currentGeneration": String(selectedRuntimeGeneration)
-            ])
-            return
-        }
-
-        switch runtime {
-        case .docker, .rancherDesktop:
-            OracleDebugLogger.shared.log("Loading Oracle status for non-Podman runtime", metadata: [
-                "runtime": runtime.displayName,
-                "generation": String(generation)
-            ])
-            await oracleInstanceViewModel.loadStatus()
-        case .podman:
-            guard case .selected = selectionViewModel.status else {
-                OracleDebugLogger.shared.log("Deferring Oracle status load until Podman machine is selected", metadata: [
-                    "generation": String(generation),
-                    "machineStatus": String(describing: selectionViewModel.status)
-                ])
-                return
-            }
-            OracleDebugLogger.shared.log("Loading Oracle status for selected Podman machine", metadata: [
-                "generation": String(generation)
-            ])
-            await oracleInstanceViewModel.loadStatus()
+            return []
         }
     }
 
-    private static func makeOracleInstanceViewModel(
-        for runtime: ContainerRuntimeKind,
-        containerSettings: OracleContainerSettings
-    ) -> OracleInstanceViewModel {
-        OracleInstanceViewModel(
-            service: OracleInstanceService(
-                runtime: runtimeFactory.makeRuntime(for: runtime)
-            ),
-            containerSettings: containerSettings
-        )
-    }
-
-    private func configureShutdownHandler() {
-        let oracleInstanceViewModel = oracleInstanceViewModel
-        appDelegate.shutdownHandler = {
-            OracleDebugLogger.shared.log("Shutdown handler stopping Oracle instance")
-            await oracleInstanceViewModel.stopInstanceBeforeTermination()
-        }
+    private var requestedRuntime: ContainerRuntimeKind? {
+        let available = availableRuntimes
+        if available.count == 1 { return available.first }
+        guard let selected = runtimeSelectionViewModel.selectedRuntime, available.contains(selected) else { return nil }
+        return selected
     }
 }
 
@@ -287,7 +184,7 @@ final class OracleFreeApplicationDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminationIsInProgress else {
-            return .terminateNow
+            return .terminateLater
         }
 
         terminationIsInProgress = true

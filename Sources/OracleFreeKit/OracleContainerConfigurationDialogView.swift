@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 public enum OracleFreeWindowID {
@@ -7,148 +8,139 @@ public enum OracleFreeWindowID {
 public struct OracleContainerConfigurationDialogView: View {
     @Environment(\.dismiss) private var dismiss
     @Binding private var settings: OracleContainerSettings
+    @State private var draft: OracleContainerSettingsDraft
+    @State private var validationError: OracleContainerSettingsDraft.ValidationError?
+    @State private var visibleScreenSize: CGSize?
 
     public init(settings: Binding<OracleContainerSettings>) {
         self._settings = settings
+        self._draft = State(initialValue: OracleContainerSettingsDraft(settings: settings.wrappedValue))
     }
 
     public var body: some View {
+        let screenSize = visibleScreenSize ?? NSScreen.main?.visibleFrame.size
+            ?? CGSize(width: 1_024, height: 768)
+        let formSize = CGSize(
+            width: min(488, max(1, screenSize.width - OracleFreeWindowConfiguration.screenMargin - 32)),
+            height: max(1, screenSize.height - OracleFreeWindowConfiguration.screenMargin - 100)
+        )
+
         VStack(alignment: .leading, spacing: 16) {
             Text("Container Configuration")
                 .font(.headline)
 
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                GridRow {
-                    Text("Image")
-                    TextField("Image", text: settingBinding(\.image))
-                        .textFieldStyle(.roundedBorder)
+            OracleFreeBoundedScrollView(maximumSize: formSize) {
+                VStack(alignment: .leading, spacing: 16) {
+                    settingsFields
+                    environmentFields
                 }
-
-                GridRow {
-                    Text("Container Name")
-                    TextField("Container Name", text: settingBinding(\.containerName))
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                GridRow {
-                    Text("Host Port")
-                    TextField(
-                        "Host Port",
-                        value: settingBinding(\.hostPort),
-                        format: IntegerFormatStyle<Int>.number.grouping(.never)
-                    )
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 96)
-                }
-
-                GridRow {
-                    Text("Volume Name")
-                    TextField("Volume Name", text: settingBinding(\.volumeName))
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                GridRow {
-                    Text("Password")
-                    TextField("Password", text: settingBinding(\.password))
-                        .textFieldStyle(.roundedBorder)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Extra Environment Variables")
-
-                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-                    GridRow {
-                        Text("Key")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("Value")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("")
-                    }
-
-                    ForEach(Array(settings.extraEnvironmentVariables.indices), id: \.self) { index in
-                        GridRow {
-                            TextField("Key", text: environmentVariableNameBinding(at: index))
-                                .textFieldStyle(.roundedBorder)
-                            TextField("Value", text: environmentVariableValueBinding(at: index))
-                                .textFieldStyle(.roundedBorder)
-                            Button {
-                                settings.extraEnvironmentVariables.remove(at: index)
-                            } label: {
-                                Image(systemName: "minus.circle")
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Remove Environment Variable")
-                        }
-                    }
-                }
-
-                Button("Add Variable") {
-                    settings.extraEnvironmentVariables.append(
-                        ContainerEnvironmentVariable(name: "", value: "")
-                    )
-                }
+                .frame(width: formSize.width, alignment: .leading)
             }
 
             HStack {
                 Spacer()
-                Button("Done") {
+                Button("Cancel", role: .cancel) {
                     dismiss()
                 }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.cancelAction)
+                Button("Done", action: applyDraft)
+                    .keyboardShortcut(.defaultAction)
             }
         }
-        .padding()
-        .frame(width: 520)
-    }
-
-    private func settingBinding<Value>(_ keyPath: WritableKeyPath<OracleContainerSettings, Value>) -> Binding<Value> {
-        Binding {
-            settings[keyPath: keyPath]
-        } set: { value in
-            settings[keyPath: keyPath] = value
-        }
-    }
-
-    private func environmentVariableNameBinding(at index: Int) -> Binding<String> {
-        Binding {
-            guard settings.extraEnvironmentVariables.indices.contains(index) else {
-                return ""
-            }
-
-            return settings.extraEnvironmentVariables[index].name
-        } set: { name in
-            guard settings.extraEnvironmentVariables.indices.contains(index) else {
-                return
-            }
-
-            let currentVariable = settings.extraEnvironmentVariables[index]
-            settings.extraEnvironmentVariables[index] = ContainerEnvironmentVariable(
-                name: name.uppercased(),
-                value: currentVariable.value
+        .frame(width: formSize.width)
+        .padding(16)
+        .background(OracleFreeWindowProbe(onScreenSizeChange: { visibleScreenSize = $0 }))
+        .alert(
+            "Check Container Configuration",
+            isPresented: Binding(
+                get: { validationError != nil },
+                set: { if !$0 { validationError = nil } }
             )
+        ) {
+            Button("OK") { validationError = nil }
+        } message: {
+            Text(validationError?.localizedDescription ?? "")
         }
     }
 
-    private func environmentVariableValueBinding(at index: Int) -> Binding<String> {
-        Binding {
-            guard settings.extraEnvironmentVariables.indices.contains(index) else {
-                return ""
+    private var settingsFields: some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+            GridRow {
+                Text("Image")
+                TextField("Image", text: $draft.image)
             }
-
-            return settings.extraEnvironmentVariables[index].value
-        } set: { value in
-            guard settings.extraEnvironmentVariables.indices.contains(index) else {
-                return
+            GridRow {
+                Text("Container Name")
+                TextField("Container Name", text: $draft.containerName)
             }
-
-            let currentVariable = settings.extraEnvironmentVariables[index]
-            settings.extraEnvironmentVariables[index] = ContainerEnvironmentVariable(
-                name: currentVariable.name,
-                value: value
-            )
+            GridRow {
+                Text("Host Port")
+                TextField("Host Port", text: $draft.hostPort)
+                    .frame(width: 96)
+            }
+            GridRow {
+                Text("Volume Name")
+                TextField("Volume Name", text: $draft.volumeName)
+            }
+            GridRow {
+                Text("Password")
+                TextField("Password", text: $draft.password)
+            }
         }
+        .textFieldStyle(.roundedBorder)
+    }
+
+    private var environmentFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Extra Environment Variables")
+
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                GridRow {
+                    Text("Key")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("Value")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("")
+                }
+
+                ForEach($draft.environmentRows) { $row in
+                    GridRow {
+                        TextField("Key", text: $row.name)
+                        TextField("Value", text: $row.value)
+                        Button {
+                            let rowID = row.id
+                            draft.environmentRows.removeAll { $0.id == rowID }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Remove Environment Variable")
+                    }
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+
+            Button("Add Variable") {
+                draft.environmentRows.append(.init(name: "", value: ""))
+            }
+        }
+    }
+
+    private func applyDraft() {
+        do {
+            try draft.commit(to: $settings)
+            dismiss()
+        } catch {
+            validationError = error
+        }
+    }
+}
+
+extension OracleContainerSettingsDraft {
+    @MainActor
+    func commit(to settings: Binding<OracleContainerSettings>) throws(ValidationError) {
+        settings.wrappedValue = try validatedSettings(debugLoggingEnabled: settings.wrappedValue.debugLoggingEnabled)
     }
 }

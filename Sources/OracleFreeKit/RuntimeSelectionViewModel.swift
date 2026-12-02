@@ -6,14 +6,6 @@ public final class RuntimeSelectionViewModel {
     public private(set) var availableRuntimes: [ContainerRuntimeKind]
     public private(set) var selectedRuntime: ContainerRuntimeKind?
 
-    public var selection: ContainerRuntimeSelection? {
-        guard let selectedRuntime else {
-            return nil
-        }
-
-        return ContainerRuntimeSelection(runtime: selectedRuntime)
-    }
-
     public init(
         availableRuntimes: [ContainerRuntimeKind],
         selectedRuntime: ContainerRuntimeKind? = nil

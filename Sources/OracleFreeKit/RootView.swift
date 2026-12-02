@@ -4,7 +4,9 @@ public struct RootView<OracleViewModel: OracleInstanceViewing>: View {
     private let appViewModel: AppViewModel
     private let selectionViewModel: MachineSelectionViewModel
     private let runtimeSelectionViewModel: RuntimeSelectionViewModel
-    private let oracleInstanceViewModel: OracleViewModel
+    private let oracleInstanceViewModel: OracleViewModel?
+    private let activationError: String?
+    private let canChangeRuntime: Bool
     private let openConfiguration: @MainActor () -> Void
     @Binding private var debugLoggingEnabled: Bool
 
@@ -12,7 +14,9 @@ public struct RootView<OracleViewModel: OracleInstanceViewing>: View {
         appViewModel: AppViewModel,
         selectionViewModel: MachineSelectionViewModel,
         runtimeSelectionViewModel: RuntimeSelectionViewModel,
-        oracleInstanceViewModel: OracleViewModel,
+        oracleInstanceViewModel: OracleViewModel?,
+        activationError: String? = nil,
+        canChangeRuntime: Bool = true,
         debugLoggingEnabled: Binding<Bool> = .constant(false),
         openConfiguration: @escaping @MainActor () -> Void = {}
     ) {
@@ -20,6 +24,8 @@ public struct RootView<OracleViewModel: OracleInstanceViewing>: View {
         self.selectionViewModel = selectionViewModel
         self.runtimeSelectionViewModel = runtimeSelectionViewModel
         self.oracleInstanceViewModel = oracleInstanceViewModel
+        self.activationError = activationError
+        self.canChangeRuntime = canChangeRuntime
         self._debugLoggingEnabled = debugLoggingEnabled
         self.openConfiguration = openConfiguration
     }
@@ -81,10 +87,7 @@ public struct RootView<OracleViewModel: OracleInstanceViewing>: View {
             case .podman:
                 podmanRuntimeView()
             case .docker, .rancherDesktop:
-                OracleInstanceView(
-                    viewModel: oracleInstanceViewModel,
-                    openConfiguration: openConfiguration
-                )
+                instanceContent
             }
         }
     }
@@ -100,6 +103,7 @@ public struct RootView<OracleViewModel: OracleInstanceViewing>: View {
                 Button("Change") {
                     runtimeSelectionViewModel.clearSelection()
                 }
+                .disabled(!self.canChangeRuntime)
             }
         }
     }
@@ -108,15 +112,24 @@ public struct RootView<OracleViewModel: OracleInstanceViewing>: View {
     private func podmanRuntimeView() -> some View {
         switch selectionViewModel.status {
         case let .selected(machine):
-            OracleInstanceView(
-                viewModel: oracleInstanceViewModel,
-                openConfiguration: openConfiguration
-            )
+            instanceContent
             .task(id: machine.id) {
                 await selectionViewModel.monitorSelectedMachineStatus()
             }
         default:
             PodmanMachineReadinessView(viewModel: selectionViewModel)
+        }
+    }
+
+    @ViewBuilder
+    private var instanceContent: some View {
+        if let oracleInstanceViewModel {
+            OracleInstanceView(viewModel: oracleInstanceViewModel, openConfiguration: openConfiguration)
+                .id(ObjectIdentifier(oracleInstanceViewModel))
+        } else if let activationError {
+            Text(activationError)
+        } else {
+            ProgressView("Connecting to runtime")
         }
     }
 }

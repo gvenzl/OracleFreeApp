@@ -7,7 +7,6 @@ struct RuntimeSelectionViewModelTests {
         let viewModel = RuntimeSelectionViewModel(availableRuntimes: [.podman, .docker])
 
         #expect(viewModel.selectedRuntime == nil)
-        #expect(viewModel.selection == nil)
     }
 
     @Test func runtimeSelectionViewModelSelectsRuntime() {
@@ -16,7 +15,6 @@ struct RuntimeSelectionViewModelTests {
         viewModel.select(.docker)
 
         #expect(viewModel.selectedRuntime == .docker)
-        #expect(viewModel.selection == ContainerRuntimeSelection(runtime: .docker))
     }
 
     @Test func runtimeSelectionViewModelClearsRuntimeSelection() {
@@ -28,7 +26,6 @@ struct RuntimeSelectionViewModelTests {
         viewModel.clearSelection()
 
         #expect(viewModel.selectedRuntime == nil)
-        #expect(viewModel.selection == nil)
     }
 
     @Test func runtimeSelectionViewModelUpdatesAvailableRuntimes() {
@@ -51,6 +48,5 @@ struct RuntimeSelectionViewModelTests {
 
         #expect(viewModel.availableRuntimes == [.docker, .podman])
         #expect(viewModel.selectedRuntime == nil)
-        #expect(viewModel.selection == nil)
     }
 }

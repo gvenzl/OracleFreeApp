@@ -3,7 +3,6 @@ import plistlib
 
 application = defines["app"]  # noqa: F821
 background = defines["background"]  # noqa: F821
-appname = os.path.basename(application)
 
 
 def icon_from_app(app_path):
@@ -32,13 +31,6 @@ symlinks = {"Applications": "/Applications"}
 badge_icon = icon_from_app(application)
 
 window_rect = ((200, 120), (640, 360))
-default_view = "icon-view"
-show_status_bar = False
-show_tab_view = False
-show_toolbar = False
-show_pathbar = False
-show_sidebar = False
-
 icon_size = 128
 text_size = 14
 label_pos = "bottom"

@@ -100,6 +100,19 @@ struct MachineSelectionViewModelTests {
         #expect(viewModel.status == .selected(Self.machine(isRunning: true, isDefault: true)))
     }
 
+    @Test func machineSelectionDoesNotTreatSuccessfulStartAsProofOfReadiness() async {
+        let machine = Self.machine(isRunning: false, isDefault: true)
+        let runtime = FakePodmanRuntime(machines: [machine], reportsRunningAfterStart: false)
+        let recorder = ReadyMachineRecorder()
+        let viewModel = MachineSelectionViewModel(runtime: runtime, machineReadyHandler: recorder.record)
+
+        await viewModel.loadMachines()
+        await viewModel.startSelectedMachine()
+
+        #expect(viewModel.status == .stopped(machine))
+        #expect(recorder.machines.isEmpty)
+    }
+
     @Test func machineSelectionShowsCommandOutputDialogWhenStartFails() async {
         let machine = Self.machine(isRunning: false, isDefault: true)
         let runtime = FailingStartPodmanRuntime(machines: [machine])
@@ -135,17 +148,13 @@ struct MachineSelectionViewModelTests {
         await runtime.waitForStartAttemptCount(1)
         #expect(viewModel.status == .starting(machine))
 
-        let secondStart = Task {
-            await viewModel.startSelectedMachine()
-        }
-        try? await Task.sleep(nanoseconds: 10_000_000)
+        await viewModel.startSelectedMachine()
 
         let startedMachineNames = await runtime.startedMachineNames
         #expect(startedMachineNames == [machine.name])
 
         await runtime.resumeStarts()
         await firstStart.value
-        await secondStart.value
     }
 
     @Test func machineSelectionNotifiesWhenStoppedMachineStarts() async {
@@ -186,6 +195,19 @@ struct MachineSelectionViewModelTests {
 
         #expect(viewModel.selectedMachine == nil)
         #expect(viewModel.status == .noMachinesFound)
+    }
+
+    @Test func losingSelectedMachineRequiresExplicitSelectionOfAnotherMachine() async {
+        let chosen = Self.machine(id: "chosen", name: "chosen", isRunning: true, isDefault: false)
+        let fallback = Self.machine(isRunning: true, isDefault: true)
+        let runtime = MutablePodmanMachineRuntime(machines: [chosen])
+        let viewModel = MachineSelectionViewModel(runtime: runtime, selectedMachine: chosen)
+
+        await runtime.updateMachines([fallback])
+        await viewModel.refreshSelectedMachineStatus()
+
+        #expect(viewModel.selectedMachine == nil)
+        #expect(viewModel.status == .selectionRequired([fallback]))
     }
 
     @Test func machineSelectionIgnoresStaleMachineLoadAfterReset() async {
@@ -256,14 +278,24 @@ struct MachineSelectionViewModelTests {
 
 private actor FakePodmanRuntime: PodmanRuntime {
     let machines: [PodmanMachine]
+    let reportsRunningAfterStart: Bool
     private(set) var startedMachineNames: [String] = []
 
-    init(machines: [PodmanMachine]) {
+    init(machines: [PodmanMachine], reportsRunningAfterStart: Bool = true) {
         self.machines = machines
+        self.reportsRunningAfterStart = reportsRunningAfterStart
     }
 
     func discoverMachines() async throws -> [PodmanMachine] {
-        machines
+        machines.map { machine in
+            guard reportsRunningAfterStart, startedMachineNames.contains(machine.name) else {
+                return machine
+            }
+            return PodmanMachine(
+                id: machine.id, name: machine.name, isRunning: true,
+                isDefault: machine.isDefault, connectionName: machine.connectionName
+            )
+        }
     }
 
     func startMachine(named name: String) async throws {
@@ -332,6 +364,7 @@ private actor BlockingStartPodmanRuntime: PodmanRuntime {
     func startMachine(named name: String) async throws {
         startedMachineNames.append(name)
         resumeSatisfiedStartCountWaiters()
+        guard startedMachineNames.count == 1 else { return }
         await withCheckedContinuation { continuation in
             pendingStartContinuations.append(continuation)
         }

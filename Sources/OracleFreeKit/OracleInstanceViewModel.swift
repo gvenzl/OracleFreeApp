@@ -4,16 +4,26 @@ import Observation
 @MainActor
 @Observable
 public final class OracleInstanceViewModel {
-    public private(set) var status: OracleInstanceStatus
+    public private(set) var status: OracleInstanceStatus = .missing
     public private(set) var containerLogs: String?
     public private(set) var commandFailureAlert: RuntimeCommandFailureAlert?
+    public private(set) var isLoading = true
+    public private(set) var isCreating = false
+    public private(set) var isMutating = false
+    public private(set) var readinessExpired = false
+    public private(set) var operationWarning: String?
+    public private(set) var legacyAdoptionCandidate: OracleLegacyAdoptionCandidate?
     public var containerSettings: OracleContainerSettings
 
     private let service: any OracleInstanceServicing
     private let maximumReadinessChecks: Int
     private let readinessCheckDelay: @MainActor @Sendable () async -> Void
     private var activeConfiguration: OracleContainerConfiguration
-    private var operationGeneration = 0
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var isInvalidated = false
+    @ObservationIgnored private var inspectionTask: Task<Void, Never>?
+    @ObservationIgnored private var readinessTask: Task<Void, Never>?
+    @ObservationIgnored private var mutationTask: Task<Void, Never>?
 
     public init(
         service: any OracleInstanceServicing,
@@ -25,11 +35,9 @@ public final class OracleInstanceViewModel {
     ) {
         self.service = service
         self.containerSettings = containerSettings
-        self.maximumReadinessChecks = maximumReadinessChecks
+        self.maximumReadinessChecks = max(1, maximumReadinessChecks)
         self.readinessCheckDelay = readinessCheckDelay
         self.activeConfiguration = containerSettings.containerConfiguration()
-        self.status = .missing
-        self.commandFailureAlert = nil
     }
 
     public func clearCommandFailureAlert() {
@@ -37,244 +45,205 @@ public final class OracleInstanceViewModel {
     }
 
     public func loadStatus() async {
-        let generation = beginOperation("loadStatus", configuration: activeConfiguration)
-        await refreshStatus(after: nil, configuration: activeConfiguration, generation: generation)
+        guard !isInvalidated, !isMutating, !Task.isCancelled else { return }
+        let generation = supersedeReadWork()
+        if status.details == nil {
+            activeConfiguration = containerSettings.containerConfiguration()
+        }
+        let configuration = activeConfiguration
+        let task = Task {
+            await refreshStatus(configuration: configuration, generation: generation)
+            guard isCurrent(generation) else { return }
+            inspectionTask = nil
+            beginReadinessPolling(configuration: configuration, generation: generation)
+        }
+        inspectionTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    public func invalidate() {
+        isInvalidated = true
+        _ = supersedeReadWork()
+        legacyAdoptionCandidate = nil
+    }
+
+    public func waitForMutation() async {
+        await mutationTask?.value
     }
 
     public func createInstance() async {
+        guard case .missing = status else { return }
         let configuration = containerSettings.containerConfiguration()
-        let generation = beginOperation("createInstance", configuration: configuration)
-        activeConfiguration = configuration
-        status = .creating
-        await refreshStatus(
-            after: {
-                try await self.service.createInstance(configuration: configuration)
-            },
-            configuration: configuration,
-            generation: generation,
-            waitsForReadiness: true
-        )
+        await mutate("create", configuration: configuration, isCreating: true) {
+            try await self.service.createInstance(configuration: configuration)
+        }
+    }
+
+    public func adoptLegacyInstance(_ candidate: OracleLegacyAdoptionCandidate) async {
+        guard legacyAdoptionCandidate?.identity == candidate.identity else { return }
+        let configuration = containerSettings.containerConfiguration()
+        await mutate("adopt", configuration: configuration) {
+            try await self.service.adoptLegacyInstance(configuration: configuration, candidate: candidate)
+        }
     }
 
     public func startInstance() async {
+        guard case let .stopped(details) = status else { return }
         let configuration = activeConfiguration
-        let generation = beginOperation("startInstance", configuration: configuration)
-        if case let .stopped(details) = status {
-            status = .running(Self.startingDetails(from: details))
+        await mutate("start", configuration: configuration) {
+            try await self.service.startInstance(configuration: configuration, target: details.target)
         }
-        await refreshStatus(
-            after: {
-                try await self.service.startInstance(configuration: configuration)
-            },
-            configuration: configuration,
-            generation: generation,
-            waitsForReadiness: true
-        )
     }
 
     public func stopInstance() async {
+        let details: OracleContainerDetails
+        switch status {
+        case let .running(current), let .ready(current): details = current
+        case .missing, .creating, .stopped, .failed: return
+        }
         let configuration = activeConfiguration
-        let generation = beginOperation("stopInstance", configuration: configuration)
-        await refreshStatus(
-            after: {
-                try await self.service.stopInstance(configuration: configuration)
-            },
-            configuration: configuration,
-            generation: generation
-        )
+        await mutate("stop", configuration: configuration) {
+            try await self.service.stopInstance(configuration: configuration, target: details.target)
+        }
     }
 
     public func stopInstanceBeforeTermination() async {
-        switch status {
-        case .creating, .running, .ready:
-            do {
-                try await service.stopInstance(configuration: activeConfiguration)
-            } catch {
-                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                recordCommandFailureIfNeeded(error)
-                status = .failed(message: message)
-            }
-        case .missing, .stopped, .failed:
-            return
-        }
-    }
-
-    public func deleteInstance() async {
-        await deleteInstance(preservesVolume: false)
+        await waitForMutation()
+        await stopInstance()
     }
 
     public func deleteInstance(preservesVolume: Bool) async {
-        let configuration = activeConfiguration
-        let generation = beginOperation("deleteInstance", configuration: configuration)
-        await refreshStatus(
-            after: {
-                try await self.service.deleteInstance(
-                    configuration: configuration,
-                    preservesVolume: preservesVolume
-                )
-            },
-            configuration: configuration,
-            generation: generation
-        )
-
-        if case .missing = status {
-            activeConfiguration = containerSettings.containerConfiguration()
-        }
-    }
-
-    private func refreshStatus(
-        after action: (() async throws -> Void)?,
-        configuration: OracleContainerConfiguration,
-        generation: Int,
-        waitsForReadiness: Bool = false
-    ) async {
-        do {
-            if let action {
-                try await action()
-            }
-            guard isCurrentOperation(generation) else {
-                logStaleOperation("action completed", generation: generation)
-                return
-            }
-            let inspectedStatus = try await service.inspectInstance(configuration: configuration)
-            guard isCurrentOperation(generation) else {
-                logStaleOperation("inspect completed", generation: generation)
-                return
-            }
-            if waitsForReadiness {
-                guard let readinessStatus = try await waitForReadiness(
-                    startingWith: inspectedStatus,
-                    configuration: configuration,
-                    generation: generation
-                ) else {
-                    return
-                }
-                status = readinessStatus
-            } else {
-                status = inspectedStatus
-            }
-            OracleDebugLogger.shared.log("Oracle instance status refreshed", metadata: [
-                "generation": String(generation),
-                "status": String(describing: status),
-                "containerName": configuration.containerName
-            ])
-            await updateContainerLogs(for: status, configuration: configuration)
-        } catch {
-            guard isCurrentOperation(generation) else {
-                logStaleOperation("failure completed", generation: generation)
-                return
-            }
-            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            recordCommandFailureIfNeeded(error)
-            status = .failed(message: message)
-            containerLogs = try? await service.containerLogs(configuration: configuration)
-            OracleDebugLogger.shared.log("Oracle instance operation failed", metadata: [
-                "generation": String(generation),
-                "containerName": configuration.containerName,
-                "message": message
-            ])
-        }
-    }
-
-    private func waitForReadiness(
-        startingWith initialStatus: OracleInstanceStatus,
-        configuration: OracleContainerConfiguration,
-        generation: Int
-    ) async throws -> OracleInstanceStatus? {
-        var currentStatus = initialStatus
-
-        for checkIndex in 0..<maximumReadinessChecks {
-            guard isCurrentOperation(generation) else {
-                logStaleOperation("readiness check", generation: generation)
-                return nil
-            }
-
-            switch currentStatus {
-            case let .running(details):
-                status = .running(details)
-                OracleDebugLogger.shared.log("Oracle instance readiness pending", metadata: [
-                    "generation": String(generation),
-                    "checkIndex": String(checkIndex),
-                    "maximumChecks": String(maximumReadinessChecks),
-                    "containerStatus": details.status
-                ])
-                guard checkIndex < maximumReadinessChecks - 1 else {
-                    return currentStatus
-                }
-                await readinessCheckDelay()
-                guard isCurrentOperation(generation) else {
-                    logStaleOperation("readiness delay", generation: generation)
-                    return nil
-                }
-                currentStatus = try await service.inspectInstance(configuration: configuration)
-            case .missing, .creating, .stopped, .ready, .failed:
-                return currentStatus
-            }
-        }
-
-        return currentStatus
-    }
-
-    private func updateContainerLogs(
-        for status: OracleInstanceStatus,
-        configuration: OracleContainerConfiguration
-    ) async {
+        let details: OracleContainerDetails
         switch status {
-        case .running, .failed:
-            containerLogs = try? await service.containerLogs(configuration: configuration)
-            OracleDebugLogger.shared.log("Oracle container logs refreshed", metadata: [
-                "containerName": configuration.containerName,
-                "hasLogs": String(containerLogs?.isEmpty == false)
-            ])
-        case .missing, .creating, .stopped, .ready:
+        case let .stopped(current), let .ready(current): details = current
+        case .missing, .creating, .running, .failed: return
+        }
+        let configuration = activeConfiguration
+        await mutate("delete", configuration: configuration) {
+            try await self.service.deleteInstance(
+                configuration: configuration,
+                target: details.target,
+                preservesVolume: preservesVolume
+            )
+        }
+    }
+
+    private func mutate(
+        _ operation: String,
+        configuration: OracleContainerConfiguration,
+        isCreating: Bool = false,
+        action: @escaping @MainActor () async throws -> Void
+    ) async {
+        guard !isInvalidated, !isMutating, !Task.isCancelled else { return }
+        let generation = supersedeReadWork()
+        activeConfiguration = configuration
+        isMutating = true
+        self.isCreating = isCreating
+        operationWarning = nil
+        commandFailureAlert = nil
+        OracleDebugLogger.shared.log("Oracle instance mutation started", metadata: [
+            "operation": operation,
+            "generation": String(generation)
+        ])
+
+        // This task owns the mutation even if the initiating view or runtime session goes away.
+        let task = Task {
+            defer {
+                self.isCreating = false
+                isMutating = false
+                mutationTask = nil
+                beginReadinessPolling(configuration: configuration, generation: generation)
+            }
+            guard isCurrent(generation) else { return }
+            do {
+                try await action()
+            } catch {
+                guard isCurrent(generation) else { return }
+                operationWarning = Self.userMessage(for: error)
+                recordCommandFailure(error)
+                OracleDebugLogger.shared.log("Oracle instance mutation did not complete successfully", metadata: [
+                    "operation": operation,
+                    "generation": String(generation)
+                ])
+            }
+
+            // A failed or timed-out command can still have changed the backend. Do not
+            // allow another mutation until we have reconciled or made the state unavailable.
+            guard isCurrent(generation) else { return }
+            await refreshStatus(configuration: configuration, generation: generation)
+        }
+        mutationTask = task
+        await task.value
+    }
+
+    private func refreshStatus(configuration: OracleContainerConfiguration, generation: Int) async {
+        do {
+            let observed = try await service.inspectInstance(configuration: configuration)
+            guard isCurrent(generation) else { return }
+            legacyAdoptionCandidate = nil
+            status = observed
+            isLoading = false
+            if case .running = observed {} else { readinessExpired = false }
+        } catch {
+            guard isCurrent(generation) else { return }
+            legacyAdoptionCandidate = (error as? OracleLegacyAdoptionRequired)?.candidate
+            if commandFailureAlert == nil { recordCommandFailure(error) }
+            status = .failed(message: Self.userMessage(for: error))
+            isLoading = false
+            readinessExpired = false
             containerLogs = nil
+            OracleDebugLogger.shared.log("Oracle instance inspection failed", metadata: ["generation": String(generation)])
         }
     }
 
-    private static func startingDetails(from details: OracleContainerDetails) -> OracleContainerDetails {
-        OracleContainerDetails(
-            containerName: details.containerName,
-            image: details.image,
-            hostPort: details.hostPort,
-            databasePort: details.databasePort,
-            volumeName: details.volumeName,
-            state: "running",
-            status: "starting",
-            connectionInfo: details.connectionInfo
-        )
-    }
+    private func beginReadinessPolling(configuration: OracleContainerConfiguration, generation: Int) {
+        guard isCurrent(generation), case .running = status else { return }
+        readinessTask = Task {
+            defer {
+                if isCurrent(generation) { readinessTask = nil }
+            }
+            for _ in 1..<maximumReadinessChecks {
+                await readinessCheckDelay()
+                guard isCurrent(generation) else { return }
+                await refreshStatus(configuration: configuration, generation: generation)
+                guard isCurrent(generation), case .running = status else { return }
+            }
 
-    private func recordCommandFailureIfNeeded(_ error: Error) {
-        guard let commandFailure = error as? ContainerRuntimeCommandFailure else {
-            return
+            guard isCurrent(generation), case let .running(details) = status else { return }
+            readinessExpired = true
+            OracleDebugLogger.shared.log("Oracle instance readiness check expired", metadata: ["generation": String(generation)])
+            let logs = try? await service.containerLogs(configuration: configuration, target: details.target)
+            guard isCurrent(generation), status.details?.target == details.target else { return }
+            containerLogs = logs
         }
-
-        commandFailureAlert = RuntimeCommandFailureAlert(failure: commandFailure)
     }
 
-    private func beginOperation(_ name: String, configuration: OracleContainerConfiguration) -> Int {
-        operationGeneration += 1
-        OracleDebugLogger.shared.log("Oracle instance operation started", metadata: [
-            "operation": name,
-            "generation": String(operationGeneration),
-            "containerName": configuration.containerName,
-            "image": configuration.image,
-            "hostPort": String(configuration.hostPort),
-            "databasePort": String(configuration.databasePort),
-            "volumeName": configuration.volumeName.isEmpty ? "<empty>" : configuration.volumeName
-        ])
-        return operationGeneration
+    private func supersedeReadWork() -> Int {
+        generation += 1
+        inspectionTask?.cancel()
+        inspectionTask = nil
+        readinessTask?.cancel()
+        readinessTask = nil
+        containerLogs = nil
+        readinessExpired = false
+        return generation
     }
 
-    private func isCurrentOperation(_ generation: Int) -> Bool {
-        generation == operationGeneration
+    private func isCurrent(_ generation: Int) -> Bool {
+        !isInvalidated && generation == self.generation && !Task.isCancelled
     }
 
-    private func logStaleOperation(_ phase: String, generation: Int) {
-        OracleDebugLogger.shared.log("Ignoring stale Oracle instance operation result", metadata: [
-            "phase": phase,
-            "generation": String(generation),
-            "currentGeneration": String(operationGeneration)
-        ])
+    private func recordCommandFailure(_ error: any Error) {
+        let failure = (error as? ContainerRuntimeCommandFailure)
+            ?? (error as? OracleVolumeRemovalFailure)?.commandFailure
+        if let failure { commandFailureAlert = RuntimeCommandFailureAlert(failure: failure) }
+    }
+
+    private static func userMessage(for error: any Error) -> String {
+        (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 }

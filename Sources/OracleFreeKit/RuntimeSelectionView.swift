@@ -3,7 +3,6 @@ import SwiftUI
 @MainActor
 public protocol RuntimeSelectionViewing: AnyObject {
     var availableRuntimes: [ContainerRuntimeKind] { get }
-    var selection: ContainerRuntimeSelection? { get }
     func select(_ runtime: ContainerRuntimeKind)
 }
 

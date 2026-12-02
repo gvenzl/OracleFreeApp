@@ -3,137 +3,127 @@ import Foundation
 public struct DockerCommandRuntime: ContainerRuntime {
     public let commandPath: String
 
-    private let commandRunner: @Sendable ([String]) async throws -> Data
+    private let containers: RuntimeContainerCommands
+    private let isNerdctl: Bool
 
     public init(commandName: String = "docker", runtimeName: String = "Docker") {
         self.init(commandPath: commandName, runtimeName: runtimeName)
     }
 
     public init(commandPath: String, runtimeName: String = "Docker") {
-        self.commandPath = commandPath
-        self.commandRunner = { arguments in
-            try await Self.runCommand(commandPath: commandPath, runtimeName: runtimeName, arguments: arguments)
-        }
+        self.init(commandPath: commandPath, cli: .init(commandPath: commandPath, runtimeName: runtimeName))
     }
 
     public init(commandRunner: @escaping @Sendable ([String]) async throws -> Data) {
-        self.commandPath = "<custom>"
-        self.commandRunner = commandRunner
+        self.init(commandPath: "<custom>", cli: .init(runtimeName: "Docker", runner: commandRunner), environment: nil)
+    }
+
+    init(
+        commandPath: String,
+        cli: ContainerRuntimeCLI,
+        isNerdctl: Bool = false,
+        environment: [String: String]? = ProcessInfo.processInfo.environment
+    ) {
+        self.commandPath = commandPath
+        self.isNerdctl = isNerdctl
+        if !isNerdctl, let environment {
+            let target = DockerTargetBinding(cli: cli, environment: environment)
+            self.containers = RuntimeContainerCommands(
+                cli: ContainerRuntimeCLI(runtimeName: cli.runtimeName) { operation, arguments in
+                    let prefix = try await target.argumentPrefix()
+                    return try await cli.run(operation, prefix + arguments)
+                }
+            )
+        } else {
+            self.containers = RuntimeContainerCommands(cli: cli)
+        }
+    }
+
+    public func validateAvailability() async throws {
+        _ = try await containers.cli.output(.validateAvailability, ["info"])
     }
 
     public func listContainers() async throws -> [ContainerSummary] {
-        let data = try await commandRunner(["ps", "--all", "--format", "json"])
-        let output = String(decoding: data, as: UTF8.self)
-        let records: [DockerContainerRecord]
-
-        do {
-            records = try output
-                .split(whereSeparator: \.isNewline)
-                .map { line in
-                    try JSONDecoder().decode(DockerContainerRecord.self, from: Data(line.utf8))
+        let cli = containers.cli
+        let output = try await cli.output(.listContainers, ["ps", "--all", "--format", "json"])
+        return try output.split(separator: 0x0A)
+            .filter { line in !line.allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D } }
+            .map { line in
+                let record = try decodeRuntimeJSON(
+                    DockerContainerRecord.self, from: Data(line), context: "\(cli.runtimeName) container list"
+                )
+                let state: String
+                if let reportedState = record.state {
+                    state = reportedState
+                } else if isNerdctl {
+                    state = Self.nerdctlState(from: record.status)
+                } else {
+                    throw ContainerRuntimeDataError.invalidRuntimeJSON(context: "\(cli.runtimeName) container list")
                 }
-        } catch {
-            OracleDebugLogger.shared.log("Docker-compatible container list JSON decode failed", metadata: [
-                "runtimeCommand": commandPath,
-                "output": output,
-                "error": error.localizedDescription
-            ])
-            throw ContainerRuntimeDataError.invalidRuntimeJSON(context: "Docker container list")
-        }
+                return .init(id: record.id, name: record.names, image: record.image, state: state, status: record.status)
+            }
+    }
 
-        let summaries = records.map {
-            ContainerSummary(
-                id: $0.id,
-                name: $0.names,
-                image: $0.image,
-                state: $0.state,
-                status: $0.status
-            )
+    private static func nerdctlState(from status: String) -> String {
+        if status.contains("(Paused)") { return "paused" }
+        switch status.split(separator: " ").first?.lowercased() {
+        case "up": return "running"
+        case "exited", "stopped": return "exited"
+        case "created": return "created"
+        case "restarting": return "restarting"
+        case "paused": return "paused"
+        default: return "unknown"
         }
-        OracleDebugLogger.shared.log("Docker-compatible container list decoded containers", metadata: [
-            "runtimeCommand": commandPath,
-            "containerCount": String(summaries.count),
-            "containers": summaries.map { "\($0.name):state=\($0.state):status=\($0.status)" }.joined(separator: ",")
-        ])
-        return summaries
+    }
+
+    public func inspectContainer(named name: String) async throws -> ContainerInspection? {
+        try await containers.inspect(named: name)
+    }
+
+    public func findManagedContainers() async throws -> [ContainerInspection] {
+        try await containers.findManaged()
     }
 
     public func createContainer(configuration: OracleContainerConfiguration) async throws {
-        var arguments = [
-            "run",
-            "--detach",
-            "--name", configuration.containerName,
-            "--publish", "\(configuration.hostPort):\(configuration.databasePort)"
-        ]
+        try await containers.create(configuration: configuration)
+    }
 
-        let volumeName = configuration.volumeName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !volumeName.isEmpty {
-            arguments += ["--volume", "\(volumeName):/opt/oracle/oradata"]
+    public func startContainer(named name: String) async throws { try await containers.start(named: name) }
+    public func stopContainer(named name: String) async throws { try await containers.stop(named: name) }
+    public func deleteContainer(named name: String) async throws { try await containers.delete(named: name) }
+    public func deleteVolume(named name: String) async throws { try await containers.deleteVolume(named: name) }
+    public func containerLogs(named name: String) async throws -> String { try await containers.logs(named: name) }
+}
+
+private actor DockerTargetBinding {
+    private let cli: ContainerRuntimeCLI
+    private var prefix: [String]?
+
+    init(cli: ContainerRuntimeCLI, environment: [String: String]) {
+        self.cli = cli
+        if let context = environment["DOCKER_CONTEXT"], !context.isEmpty {
+            prefix = ["--context", context]
+        } else if let host = environment["DOCKER_HOST"], !host.isEmpty {
+            prefix = ["--host", host]
         }
+    }
 
-        arguments += [
-            "--health-cmd", configuration.healthCheck.command,
-            "--health-interval", configuration.healthCheck.interval,
-            "--health-timeout", configuration.healthCheck.timeout,
-            "--health-retries", "\(configuration.healthCheck.retries)"
-        ]
+    func argumentPrefix() async throws -> [String] {
+        if let prefix { return prefix }
 
-        for environmentVariable in configuration.environmentVariables {
-            arguments += ["-e", environmentVariable.assignment]
+        let stdout = try await cli.output(.validateAvailability, ["context", "show"])
+        try Task.checkCancellation()
+        if let prefix { return prefix }
+
+        let context = String(decoding: stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !context.isEmpty,
+              context.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else {
+            throw ContainerRuntimeDataError.invalidDockerContext
         }
-
-        arguments.append(configuration.image)
-
-        OracleDebugLogger.shared.log("Docker-compatible create container arguments prepared", metadata: [
-            "runtimeCommand": commandPath,
-            "containerName": configuration.containerName,
-            "image": configuration.image,
-            "hostPort": String(configuration.hostPort),
-            "databasePort": String(configuration.databasePort),
-            "volumeName": volumeName.isEmpty ? "<empty>" : volumeName,
-            "environmentVariableCount": String(configuration.environmentVariables.count),
-            "arguments": arguments.joined(separator: " ")
-        ])
-        _ = try await commandRunner(arguments)
-    }
-
-    public func startContainer(named name: String) async throws {
-        _ = try await commandRunner(["start", name])
-    }
-
-    public func stopContainer(named name: String) async throws {
-        _ = try await commandRunner(["stop", name])
-    }
-
-    public func deleteContainer(named name: String) async throws {
-        _ = try await commandRunner(["rm", "--force", name])
-    }
-
-    public func deleteVolume(named name: String) async throws {
-        _ = try await commandRunner(["volume", "rm", "--force", name])
-    }
-
-    public func containerLogs(named name: String) async throws -> String {
-        let data = try await commandRunner(["logs", "--tail", "120", name])
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    public static func runDockerCommand(arguments: [String]) async throws -> Data {
-        try await runCommand(commandPath: "docker", runtimeName: "Docker", arguments: arguments)
-    }
-
-    public static func runCommand(
-        commandPath: String,
-        runtimeName: String = "Docker",
-        arguments: [String],
-        timeoutNanoseconds: UInt64? = nil
-    ) async throws -> Data {
-        try await ContainerRuntimeProcessRunner.runCommand(
-            commandPath: commandPath,
-            runtimeName: runtimeName,
-            arguments: arguments,
-            timeoutNanoseconds: timeoutNanoseconds
-        )
+        let selectedPrefix = ["--context", context]
+        prefix = selectedPrefix
+        OracleDebugLogger.shared.log("Bound Docker context", metadata: ["context": context])
+        return selectedPrefix
     }
 }
 
@@ -141,7 +131,7 @@ private struct DockerContainerRecord: Decodable {
     let id: String
     let names: String
     let image: String
-    let state: String
+    let state: String?
     let status: String
 
     enum CodingKeys: String, CodingKey {

@@ -33,7 +33,8 @@ public struct DefaultContainerRuntimeFactory: ContainerRuntimeFactory {
             )
         case .rancherDesktop:
             return RancherDesktopCommandRuntime(
-                commandPath: executablePaths.path(for: "nerdctl") ?? "nerdctl"
+                commandPath: executablePaths.path(for: "nerdctl") ?? "nerdctl",
+                settingsCommandPath: executablePaths.path(for: "rdctl") ?? "rdctl"
             )
         }
     }

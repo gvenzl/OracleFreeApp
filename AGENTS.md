@@ -34,7 +34,7 @@ This is a Swift Package Manager project targeting macOS 14.
 Executable entry point:
 - `Sources/OracleFreeApp/OracleFreeMacOSApp.swift`
 
-That file wires `AppViewModel`, `RuntimeSelectionViewModel`, `MachineSelectionViewModel`,
+That file wires `AppViewModel`, `RuntimeSelectionViewModel`, `RuntimeSessionCoordinator`,
 `OracleContainerSettingsViewModel`, and `RootView`.
 Prefer putting reusable and test-covered behavior into `OracleFreeKit`, not the executable target, unless the code is truly bootstrap-specific.
 
@@ -101,8 +101,8 @@ cd /Users/gvenzl/git/OracleFreeApp
 ```
 
 `--package` creates a disk image named `dist/Oracle Free App-<version>.dmg`, where `<version>` comes from the repository root `VERSION` file.
-Packaging requires Python's `dmgbuild` module. Local environments can provide it however they prefer,
-but avoid committing a repo-local virtual environment.
+Package with the dependency pinned in `script/requirements-dmgbuild.txt`. Install it in a Python
+virtual environment. Keep local environments out of Git.
 The completed `.app` inside the DMG is ad hoc signed after `Info.plist` and resources are assembled
 so `codesign --verify --deep --strict` passes. It is useful for local bundle validation, but it is
 not Developer ID signed, notarized, or ready for Gatekeeper distribution.
@@ -114,7 +114,8 @@ CI workflows live in `.github/workflows/`.
 - `tests.yml` runs `swift build` and `swift test` on `macos-15`.
 - `build-app.yml` is on-demand only, packages the app in a read-only `package-app` job on `macos-15`, and uploads the ad hoc signed, non-notarized app archive as a workflow artifact. When manually dispatching the workflow, enable `publish_release` to run a separate `publish-release` job with `contents: write`; the release tag is derived from `VERSION` as `v<VERSION>`.
 
-The build app workflow installs `dmgbuild` inside a local `.venv-dmgbuild` virtual environment before packaging. Do not change it back to `python3 -m pip install --user dmgbuild`; GitHub macOS runners can reject that with Python's externally managed environment protection.
+The build workflow uses a local `.venv-dmgbuild` virtual environment. It checks the mounted DMG
+with `script/verify_dmg.sh`. Publishing verifies that the version tag resolves to the build commit.
 
 Do not use `./script/build_and_run.sh --verify` in GitHub Actions unless the workflow is intentionally validating GUI launch behavior. The package mode builds the app bundle without launching the app, which is better suited to hosted CI.
 
@@ -181,7 +182,7 @@ smaller than an interactive terminal's `PATH`.
 Supported runtime command expectations:
 - Docker uses `docker`
 - Podman uses `podman`
-- Rancher Desktop requires `rdctl` for detection and uses `nerdctl` for container commands
+- Rancher Desktop checks for the containerd engine via `rdctl` and uses `nerdctl` for container commands
 
 Lookup behavior checks common macOS locations, macOS path configuration, and then the launch environment's `PATH` directly:
 - `/Applications/Docker.app/Contents/Resources/bin/docker`
@@ -202,21 +203,17 @@ Do not regress the runtime factory back to bare command names only.
 Runtime command execution is centralized in `ContainerRuntimeProcessRunner`. Docker and Podman both use it directly, and Rancher Desktop inherits it through `DockerCommandRuntime` with `nerdctl`. Preserve these behaviors:
 - runtime commands wait until the child process completes, fails, or reaches its operation-specific timeout,
 - discovery/log commands time out after 10 seconds, start/stop/delete operations after 15 seconds, Podman machine startup after 30 seconds, and Oracle Database Free creation after 60 seconds,
-- timed-out commands that produced stdout and no stderr return that stdout to the normal runtime operation,
+- command outcomes distinguish exit, timeout, and cancellation. Only supported read-only discovery can recover complete, validated output after timeout,
 - command failures and timeouts preserve combined stdout/stderr for `RuntimeCommandFailureAlert`,
 - stdout/stderr are collected while the child process runs and final pipe collection must stay nonblocking so inherited pipes from child processes cannot stall the app,
 - child processes get an enriched `PATH` that includes the resolved command directory, `/etc/paths`, `/etc/paths.d`, common macOS binary directories, and the inherited app process `PATH`,
-- command execution logs command lines, stdout/stderr, exit status, timeouts, and process launch details through `OracleDebugLogger` when debug logging is enabled.
+- command execution logs sanitized arguments, output sizes, exit status, timeouts, and process launch details through `OracleDebugLogger` when debug logging is enabled.
 
-Runtime selection and lifecycle view models use generation tokens to ignore stale async results after
-runtime changes, resets, or newer Oracle lifecycle operations. Preserve those guards when refactoring
-`OracleFreeMacOSApp`, `MachineSelectionViewModel`, or `OracleInstanceViewModel`; stale responses must
-not overwrite newer UI state.
-
-Podman machine discovery also has a narrow injected-runtime tolerance: if a custom command runner
-throws a timeout failure for `podman machine list --format json` but includes a complete JSON array,
-`PodmanCommandRuntime` parses that captured JSON and proceeds. This mirrors the shared process-runner
-behavior for real command execution.
+`RuntimeSessionCoordinator` owns the active runtime session. The main window and menu bar share its
+instance view model. Keep the Docker context or explicit host fixed through a session, including
+post-delete checks and volume removal. Scope every Podman container operation to the selected machine's resolved system
+connection. Podman machine commands are local. Preserve generation checks and wait for mutations to
+settle before activating another target.
 
 Do not bypass `ContainerRuntimeProcessRunner` in concrete runtime adapters.
 
@@ -228,6 +225,10 @@ Container settings are modeled in `OracleContainerSettings`, persisted by
 The settings view model intentionally reports load/save failures through `warningMessage` while
 falling back to defaults or keeping the in-memory values. Do not reintroduce silent `try?`
 load/save behavior in the app bootstrap.
+
+Validate the configuration draft before applying it. Settings supply defaults for future creation.
+Use runtime inspection for existing container IDs, bindings, health, and data mounts. Keep volume
+preservation explicit in the UI and service, and leave volume removal to the runtime's non-forced command.
 
 Default settings are:
 - image: `ghcr.io/gvenzl/oracle-free`
@@ -246,11 +247,10 @@ user-provided extra variables; the password field remains the single source of t
 An empty volume name is meaningful. It means the runtime `run` command must omit the `--volume`
 argument.
 
-Debug logging is part of `OracleContainerSettings`. When enabled, `OracleDebugLogger.shared` writes to
-`~/Downloads/Oracle Free App Debug.log`. The log is intentionally verbose enough for remote diagnosis:
-runtime detection, executable paths, command environment, command stdout/stderr, decoded machine and
-container states, settings changes, lifecycle transitions, stale-generation ignores, and shutdown
-handling. Password environment assignments are redacted before writing.
+Debug logging is part of `OracleContainerSettings`. When enabled, `OracleDebugLogger.shared` writes a
+bounded log to `~/Downloads/Oracle Free App Debug.log`. Log specific safe fields and redact entire
+environment values before formatting arguments. Keep raw runtime output and credential-bearing model
+dumps out of the file.
 
 The debug logging control belongs in the main `RootView`, not in
 `OracleContainerConfigurationDialogView`, so users can enable it before or after runtime detection.

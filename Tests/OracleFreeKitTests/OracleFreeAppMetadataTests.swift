@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import OracleFreeKit
 
@@ -8,10 +9,20 @@ struct OracleFreeAppMetadataTests {
         #expect(!OracleFreeAppMetadata.version.isEmpty)
     }
 
-    @Test func metadataVersionMatchesRootVersionFile() throws {
-        let version = try String(contentsOfFile: "VERSION", encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    @Test func swiftPMBuildReportsDevelopmentInsteadOfUsingTheCheckoutVersionFile() {
+        #expect(OracleFreeAppMetadata.version == "development")
+    }
 
-        #expect(OracleFreeAppMetadata.version == version)
+    @Test func metadataVersionUsesAssembledBundleVersion() throws {
+        let fixture = try ScriptFixture()
+        try fixture.write("Fixture.app/Contents/Info.plist", """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict>
+        <key>CFBundleShortVersionString</key><string>9.8.7</string>
+        </dict></plist>
+        """)
+        let bundle = try #require(Bundle(url: fixture.root.appendingPathComponent("Fixture.app")))
+
+        #expect(OracleFreeAppMetadata.resolveVersion(in: bundle) == "9.8.7")
     }
 }

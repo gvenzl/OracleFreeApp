@@ -3,9 +3,12 @@ public struct OracleConnectionInfo: Equatable, Sendable {
     public let port: Int
     public let serviceName: String
     public let username: String
-    public let password: String
+    public let password: String?
 
-    public init(host: String, port: Int, serviceName: String, username: String, password: String) {
+    /// The value used to initialize the container, not a verified live database credential.
+    public var configuredInitialPassword: String? { password }
+
+    public init(host: String, port: Int, serviceName: String, username: String, password: String? = nil) {
         self.host = host
         self.port = port
         self.serviceName = serviceName
@@ -14,7 +17,8 @@ public struct OracleConnectionInfo: Equatable, Sendable {
     }
 
     public var connectionString: String {
-        "\(username)/\(password)@\(host):\(port)/\(serviceName)"
+        let credentials = password.map { "\(username)/\($0)" } ?? username
+        return "\(credentials)@\(host):\(port)/\(serviceName)"
     }
 
     public static let `default` = OracleConnectionInfo(

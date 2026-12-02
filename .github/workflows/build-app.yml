@@ -31,6 +31,7 @@ jobs:
     outputs:
       app_version: ${{ steps.version.outputs.app_version }}
       release_tag: ${{ steps.version.outputs.release_tag }}
+      package_sha: ${{ steps.version.outputs.package_sha }}
 
     steps:
       - name: Check out repository
@@ -43,34 +44,21 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          app_version="$(tr -d '[:space:]' < VERSION)"
-          if [ -z "$app_version" ]; then
-            echo "::error::VERSION is empty."
-            exit 1
-          fi
+          app_version="$(bash script/read_version.sh)"
+          package_sha="$(git rev-parse HEAD)"
           echo "app_version=$app_version" >> "$GITHUB_OUTPUT"
           echo "release_tag=v$app_version" >> "$GITHUB_OUTPUT"
+          echo "package_sha=$package_sha" >> "$GITHUB_OUTPUT"
 
       - name: Install DMG packaging tool
         run: |
           python3 -m venv .venv-dmgbuild
           . .venv-dmgbuild/bin/activate
-          python -m pip install --upgrade pip
-          python -m pip install dmgbuild
+          python -m pip install -r script/requirements-dmgbuild.txt
           echo "$PWD/.venv-dmgbuild/bin" >> "$GITHUB_PATH"
 
-      - name: Build app archive
+      - name: Build and verify app archive
         run: ./script/build_and_run.sh --package
-
-      - name: Verify app archive exists
-        env:
-          PACKAGE_IMAGE: dist/Oracle Free App-${{ steps.version.outputs.app_version }}.dmg
-        run: |
-          set -euo pipefail
-          if [ ! -f "$PACKAGE_IMAGE" ]; then
-            echo "::error::Expected app archive at $PACKAGE_IMAGE."
-            exit 1
-          fi
 
       - name: Upload app archive
         uses: actions/upload-artifact@v4
@@ -88,6 +76,11 @@ jobs:
       contents: write
 
     steps:
+      - name: Check out packaged commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.package-app.outputs.package_sha }}
+
       - name: Download app archive
         uses: actions/download-artifact@v4
         with:
@@ -97,28 +90,9 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          PACKAGE_SHA: ${{ needs.package-app.outputs.package_sha }}
           RELEASE_ASSET: dist/Oracle Free App-${{ needs.package-app.outputs.app_version }}.dmg
           RELEASE_NAME: ${{ inputs.release_name }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
           RELEASE_TAG: ${{ needs.package-app.outputs.release_tag }}
-        run: |
-          set -euo pipefail
-
-          if [ ! -f "$RELEASE_ASSET" ]; then
-            echo "::error::Expected release asset at $RELEASE_ASSET."
-            exit 1
-          fi
-
-          if [ -z "$RELEASE_NAME" ]; then
-            RELEASE_NAME="$RELEASE_TAG"
-          fi
-
-          if [ -z "$RELEASE_NOTES" ]; then
-            RELEASE_NOTES="Ad hoc signed, non-notarized Oracle Free App build."
-          fi
-
-          gh release create "$RELEASE_TAG" "$RELEASE_ASSET" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "$RELEASE_NAME" \
-            --notes "$RELEASE_NOTES"
+        run: bash script/publish_release.sh

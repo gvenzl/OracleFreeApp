@@ -6,24 +6,34 @@ public protocol OracleInstanceViewing: AnyObject {
     var status: OracleInstanceStatus { get }
     var containerLogs: String? { get }
     var commandFailureAlert: RuntimeCommandFailureAlert? { get }
+    var isLoading: Bool { get }
+    var isCreating: Bool { get }
+    var isMutating: Bool { get }
+    var readinessExpired: Bool { get }
+    var operationWarning: String? { get }
+    var legacyAdoptionCandidate: OracleLegacyAdoptionCandidate? { get }
     var containerSettings: OracleContainerSettings { get set }
     func loadStatus() async
     func createInstance() async
+    func adoptLegacyInstance(_ candidate: OracleLegacyAdoptionCandidate) async
     func startInstance() async
     func stopInstance() async
-    func deleteInstance() async
     func deleteInstance(preservesVolume: Bool) async
     func clearCommandFailureAlert()
 }
 
 public extension OracleInstanceViewing {
     var commandFailureAlert: RuntimeCommandFailureAlert? { nil }
+    var isLoading: Bool { false }
+    var isCreating: Bool { false }
+    var isMutating: Bool { false }
+    var readinessExpired: Bool { false }
+    var operationWarning: String? { nil }
+    var legacyAdoptionCandidate: OracleLegacyAdoptionCandidate? { nil }
 
     func loadStatus() async {}
 
-    func deleteInstance(preservesVolume: Bool) async {
-        await deleteInstance()
-    }
+    func adoptLegacyInstance(_ candidate: OracleLegacyAdoptionCandidate) async {}
 
     func clearCommandFailureAlert() {}
 }
@@ -31,8 +41,9 @@ public extension OracleInstanceViewing {
 public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
     private let viewModel: ViewModel
     @State private var showsDeleteConfirmation = false
-    @State private var preservesVolumeOnDelete = false
-    @State private var deleteConfirmationVolumeName = ""
+    @State private var preservesVolumeOnDelete = true
+    @State private var deleteTarget: OracleInstanceTarget?
+    @State private var adoptionTarget: OracleLegacyAdoptionCandidate?
     private let openConfiguration: @MainActor () -> Void
 
     public init(
@@ -45,17 +56,38 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
 
     @ViewBuilder
     public var body: some View {
-        statusContent
+        VStack(alignment: .leading, spacing: 12) {
+            if viewModel.isLoading, !viewModel.isCreating {
+                ProgressView("Checking container status")
+            } else if viewModel.isCreating {
+                creatingContent
+            } else {
+                statusContent.disabled(viewModel.isMutating)
+                if viewModel.isMutating {
+                    ProgressView(viewModel.legacyAdoptionCandidate == nil ? "Updating container" : "Verifying container")
+                }
+            }
+            if let warning = viewModel.operationWarning {
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+            .sheet(item: $adoptionTarget) { candidate in
+                adoptionConfirmation(candidate)
+            }
             .sheet(isPresented: $showsDeleteConfirmation) {
                 DeleteOracleInstanceDialogView(
-                    volumeName: deleteConfirmationVolumeName,
+                    volumeName: deleteTarget?.volumeName ?? "",
                     preservesVolume: $preservesVolumeOnDelete,
                     onCancel: {
                         showsDeleteConfirmation = false
                     },
                     onDelete: { preservesVolume in
                         showsDeleteConfirmation = false
+                        let confirmedTarget = deleteTarget
                         Task {
+                            guard let confirmedTarget, viewModel.status.details?.target == confirmedTarget else { return }
                             await viewModel.deleteInstance(preservesVolume: preservesVolume)
                         }
                     }
@@ -83,14 +115,27 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
         viewModel.commandFailureAlert?.title ?? "Runtime command failed"
     }
 
-    private func showDeleteConfirmation(volumeName: String) {
-        deleteConfirmationVolumeName = volumeName
-        preservesVolumeOnDelete = false
+    private func showDeleteConfirmation(target: OracleInstanceTarget) {
+        deleteTarget = target
+        preservesVolumeOnDelete = true
         showsDeleteConfirmation = true
+    }
+
+    private var creatingContent: some View {
+        ProgressView("Oracle Database Free is being created")
     }
 
     @ViewBuilder
     private var statusContent: some View {
+        if let candidate = viewModel.legacyAdoptionCandidate {
+            legacyAdoptionContent(candidate)
+        } else {
+            lifecycleContent
+        }
+    }
+
+    @ViewBuilder
+    private var lifecycleContent: some View {
         switch viewModel.status {
         case .missing:
             VStack(alignment: .leading, spacing: 12) {
@@ -107,10 +152,7 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
                 }
             }
         case .creating:
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Oracle Database Free is being created")
-                ProgressView()
-            }
+            creatingContent
         case let .stopped(details):
             VStack(alignment: .leading, spacing: 12) {
                 containerDetailsBox(
@@ -123,12 +165,17 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
                         await viewModel.startInstance()
                     }
                 }
-                deleteButton(volumeName: details.volumeName)
+                deleteButton(target: details.target)
             }
         case let .running(details):
             VStack(alignment: .leading, spacing: 12) {
-                Text("Oracle Database Free is starting")
-                ProgressView()
+                if viewModel.readinessExpired {
+                    Text("Oracle Database Free is running, but readiness could not be confirmed.")
+                    refreshStatusButton
+                } else {
+                    Text("Oracle Database Free is starting")
+                    ProgressView()
+                }
                 containerDetailsBox(details, trafficLight: .starting)
                 containerLogsView()
                 Button("Stop Oracle Database Free") {
@@ -144,26 +191,79 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
                     trafficLight: .running,
                     stateMessage: viewModel.status.containerStateMessage
                 )
-                connectionDetailsView(details.connectionInfo)
+                if let connectionInfo = details.connectionInfo {
+                    connectionDetailsView(connectionInfo)
+                }
                 Button("Stop Oracle Database Free") {
                     Task {
                         await viewModel.stopInstance()
                     }
                 }
-                deleteButton(volumeName: details.volumeName)
+                deleteButton(target: details.target)
             }
         case let .failed(message):
             VStack(alignment: .leading, spacing: 12) {
                 Text("Oracle Database Free failed")
                 Text(message)
                 containerLogsView()
+                refreshStatusButton
             }
         }
     }
 
-    private func deleteButton(volumeName: String) -> some View {
+    private func legacyAdoptionContent(_ candidate: OracleLegacyAdoptionCandidate) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Existing Oracle Database Free container")
+                .font(.headline)
+            Text("Oracle Free App has not been approved to manage this container.")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Name: \(candidate.target.name)")
+                Text("Image: \(candidate.image)")
+                Text("Container ID: \(candidate.id)")
+                Text("Data volume: \(displayVolumeName(for: candidate.target.volumeName))")
+                if let port = candidate.hostPort {
+                    Text("Published port: \(port)")
+                } else {
+                    Text("Published port: Not verified")
+                }
+            }
+            .textSelection(.enabled)
+            HStack {
+                Button("Review Adoption") { adoptionTarget = candidate }
+                Button("Configuration", action: openConfiguration)
+                refreshStatusButton
+            }
+        }
+    }
+
+    private func adoptionConfirmation(_ candidate: OracleLegacyAdoptionCandidate) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Manage \(candidate.target.name) for this session?")
+                .font(.headline)
+            Text("Confirming does not change the container or its data. It allows Oracle Free App to start, stop, or delete this container later in this runtime session.")
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { adoptionTarget = nil }
+                    .keyboardShortcut(.cancelAction)
+                Button("Manage for This Session") {
+                    adoptionTarget = nil
+                    Task { await viewModel.adoptLegacyInstance(candidate) }
+                }
+            }
+        }
+        .padding()
+        .frame(width: 420)
+    }
+
+    private var refreshStatusButton: some View {
+        Button("Check Status") {
+            Task { await viewModel.loadStatus() }
+        }
+    }
+
+    private func deleteButton(target: OracleInstanceTarget) -> some View {
         Button("Delete Oracle Database Free", role: .destructive) {
-            showDeleteConfirmation(volumeName: volumeName)
+            showDeleteConfirmation(target: target)
         }
     }
 
@@ -178,16 +278,23 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
                         connectionDetailRow(title: "Port", value: String(connectionInfo.port))
                         connectionDetailRow(title: "Service", value: connectionInfo.serviceName)
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        connectionDetailRow(title: "Username", value: connectionInfo.username)
-                        connectionDetailRow(title: "Password", value: connectionInfo.password)
-                    }
+                    connectionDetailRow(title: "Username", value: connectionInfo.username)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Configured Initial Password")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(connectionInfo.configuredInitialPassword ?? "Unknown")
+                    Text("The current database password has not been verified.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Divider()
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Connect String")
+                    Text(connectionInfo.configuredInitialPassword == nil
+                         ? "Connect String" : "Connect String (with initial password)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -262,7 +369,11 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
             .accessibilityLabel("Container state: \(trafficLight.title)")
             Text("Name: \(details.containerName)")
             Text("Image: \(details.image)")
-            Text("Port: \(String(details.hostPort)):\(String(details.databasePort))")
+            if let hostPort = details.hostPort {
+                Text(verbatim: "Port: \(hostPort):\(details.databasePort)")
+            } else {
+                Text("Port: No published database port verified")
+            }
             Text("Volume: \(displayVolumeName(for: details.volumeName))")
             Text("Con State: \(details.state)")
             Text("Con status: \(details.status)")
@@ -275,8 +386,8 @@ public struct OracleInstanceView<ViewModel: OracleInstanceViewing>: View {
         )
     }
 
-    private func displayVolumeName(for volumeName: String) -> String {
-        let trimmedVolumeName = volumeName.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func displayVolumeName(for volumeName: String?) -> String {
+        let trimmedVolumeName = volumeName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmedVolumeName.isEmpty ? "No volume defined" : trimmedVolumeName
     }
 
@@ -314,7 +425,7 @@ struct DeleteOracleInstanceDialogView: View {
             Text(deleteMessage)
                 .foregroundStyle(.secondary)
 
-            if hasConfiguredVolume {
+            if hasNamedVolume {
                 Toggle("Preserve volume \(trimmedVolumeName)", isOn: $preservesVolume)
             }
 
@@ -334,14 +445,14 @@ struct DeleteOracleInstanceDialogView: View {
     }
 
     private var deleteMessage: String {
-        if hasConfiguredVolume {
-            return "This removes the container. Leave Preserve volume unchecked to delete the configured volume alongside it."
+        if hasNamedVolume {
+            return "This removes the container. Uncheck Preserve volume to also remove its mounted volume, if no other container uses it."
         }
 
-        return "This removes the container. No volume is configured."
+        return "This removes the container. No named data volume was verified for removal."
     }
 
-    private var hasConfiguredVolume: Bool {
+    private var hasNamedVolume: Bool {
         !trimmedVolumeName.isEmpty
     }
 

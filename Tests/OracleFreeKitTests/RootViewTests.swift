@@ -98,6 +98,22 @@ struct RootViewTests {
         #expect(output.contains("OracleInstanceView"))
     }
 
+    @Test func rootViewWaitsForRuntimeActivationBeforeOfferingContainerActions() async {
+        let detector = PreviewRuntimeDetector(result: .success(.oneRuntimeAvailable(.docker)))
+        let viewModel = AppViewModel(runtimeDetector: detector)
+        await viewModel.loadRuntimes()
+        let rootView = RootView<OracleInstanceViewModel>(
+            appViewModel: viewModel,
+            selectionViewModel: MachineSelectionViewModel(),
+            runtimeSelectionViewModel: RuntimeSelectionViewModel(availableRuntimes: [.docker]),
+            oracleInstanceViewModel: nil
+        )
+
+        let output = String(describing: rootView.body)
+        #expect(output.contains("Connecting to runtime"))
+        #expect(!output.contains("Create Oracle Database Free"))
+    }
+
     @Test func rootViewRendersSelectedRuntimeHeaderWhenMultipleRuntimesAreAvailable() async {
         let runtimeSelectionViewModel = RuntimeSelectionViewModel(
             availableRuntimes: [.docker, .podman, .rancherDesktop],
@@ -181,6 +197,25 @@ struct RootViewTests {
         #expect(output.contains("Create Oracle Database Free"))
         #expect(output.contains("Configuration"))
         #expect(!output.contains("Advanced Container Settings"))
+    }
+
+    @Test func legacyInstanceRequiresReviewBeforeOfferingContainerActions() {
+        let candidate = OracleLegacyAdoptionCandidate(
+            identity: .init(
+                sessionID: UUID(),
+                target: .init(id: "legacy-123", name: "oracle-free", volumeName: "legacy-data"),
+                image: "ghcr.io/gvenzl/oracle-free"
+            ),
+            hostPort: nil
+        )
+        let model = PreviewOracleInstanceViewModel(status: .failed(message: "Approval required"))
+        model.legacyAdoptionCandidate = candidate
+        let output = String(describing: OracleInstanceView(viewModel: model).body)
+
+        #expect(output.contains("Review Adoption"))
+        #expect(output.contains("legacy-123"))
+        #expect(!output.contains("Delete Oracle Database Free"))
+        #expect(!output.contains("Start Oracle Database Free"))
     }
 
     @Test func oracleInstanceViewRendersReadyState() {
@@ -477,10 +512,12 @@ private struct PreviewOracleInstanceService: OracleInstanceServicing {
     }
 
     func createInstance(configuration: OracleContainerConfiguration) async throws {}
-    func startInstance(configuration: OracleContainerConfiguration) async throws {}
-    func stopInstance(configuration: OracleContainerConfiguration) async throws {}
-    func deleteInstance(configuration: OracleContainerConfiguration) async throws {}
-    func containerLogs(configuration: OracleContainerConfiguration) async throws -> String { "" }
+    func startInstance(configuration: OracleContainerConfiguration, target: OracleInstanceTarget) async throws {}
+    func stopInstance(configuration: OracleContainerConfiguration, target: OracleInstanceTarget) async throws {}
+    func deleteInstance(
+        configuration: OracleContainerConfiguration, target: OracleInstanceTarget, preservesVolume: Bool
+    ) async throws {}
+    func containerLogs(configuration: OracleContainerConfiguration, target: OracleInstanceTarget) async throws -> String { "" }
 }
 
 private struct EmptyMachinePreviewRuntime: PodmanRuntime {
@@ -567,6 +604,7 @@ private final class PreviewOracleInstanceViewModel: OracleInstanceViewing {
     let status: OracleInstanceStatus
     let containerLogs: String?
     var containerSettings: OracleContainerSettings = .default
+    var legacyAdoptionCandidate: OracleLegacyAdoptionCandidate?
 
     init(status: OracleInstanceStatus, containerLogs: String? = nil) {
         self.status = status
@@ -577,5 +615,5 @@ private final class PreviewOracleInstanceViewModel: OracleInstanceViewing {
     func loadStatus() async {}
     func startInstance() async {}
     func stopInstance() async {}
-    func deleteInstance() async {}
+    func deleteInstance(preservesVolume: Bool) async {}
 }

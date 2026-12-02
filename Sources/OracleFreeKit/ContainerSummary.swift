@@ -13,3 +13,24 @@ public struct ContainerSummary: Equatable, Sendable {
         self.status = status
     }
 }
+
+public struct ContainerInspection: Equatable, Sendable {
+    public let summary: ContainerSummary
+    public let hostPort: Int?
+    public let volumeName: String?
+    public let health: String?
+    public let isAppManaged: Bool
+    public let configuredPassword: String?
+
+    public init(
+        summary: ContainerSummary, hostPort: Int?, volumeName: String?, health: String?,
+        isAppManaged: Bool, configuredPassword: String? = nil
+    ) {
+        self.summary = summary
+        self.hostPort = hostPort
+        self.volumeName = volumeName
+        self.health = health
+        self.isAppManaged = isAppManaged
+        self.configuredPassword = configuredPassword
+    }
+}

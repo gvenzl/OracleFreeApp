@@ -2,6 +2,8 @@ import Foundation
 
 enum ContainerRuntimeOperation: Equatable, Sendable {
     case listContainers
+    case inspectContainer
+    case findManagedContainers
     case createContainer
     case startContainer
     case stopContainer
@@ -9,42 +11,20 @@ enum ContainerRuntimeOperation: Equatable, Sendable {
     case deleteVolume
     case containerLogs
     case listMachines
+    case inspectMachine
+    case listConnections
+    case validateAvailability
     case startMachine
     case unknown
-
-    init(arguments: [String]) {
-        switch arguments.first {
-        case "ps":
-            self = .listContainers
-        case "run":
-            self = .createContainer
-        case "start":
-            self = .startContainer
-        case "stop":
-            self = .stopContainer
-        case "rm":
-            self = .deleteContainer
-        case "logs":
-            self = .containerLogs
-        case "machine":
-            if arguments.dropFirst().first == "list" {
-                self = .listMachines
-            } else if arguments.dropFirst().first == "start" {
-                self = .startMachine
-            } else {
-                self = .unknown
-            }
-        case "volume":
-            self = arguments.dropFirst().first == "rm" ? .deleteVolume : .unknown
-        default:
-            self = .unknown
-        }
-    }
 
     var actionDescription: String {
         switch self {
         case .listContainers:
             return "inspect Oracle Database Free containers"
+        case .inspectContainer:
+            return "inspect the Oracle Database Free container"
+        case .findManagedContainers:
+            return "find managed Oracle Database Free containers"
         case .createContainer:
             return "create Oracle Database Free"
         case .startContainer:
@@ -59,6 +39,12 @@ enum ContainerRuntimeOperation: Equatable, Sendable {
             return "load Oracle Database Free container logs"
         case .listMachines:
             return "load Podman machines"
+        case .inspectMachine:
+            return "inspect the selected Podman machine"
+        case .listConnections:
+            return "load Podman connections"
+        case .validateAvailability:
+            return "check the container runtime backend"
         case .startMachine:
             return "start Podman machine"
         case .unknown:
@@ -74,7 +60,8 @@ enum ContainerRuntimeOperation: Equatable, Sendable {
             return 30_000_000_000
         case .startContainer, .stopContainer, .deleteContainer, .deleteVolume:
             return 15_000_000_000
-        case .listContainers, .containerLogs, .listMachines, .unknown:
+        case .listContainers, .inspectContainer, .findManagedContainers, .containerLogs, .listMachines,
+             .inspectMachine, .listConnections, .validateAvailability, .unknown:
             return 10_000_000_000
         }
     }
@@ -85,17 +72,20 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
     let operation: ContainerRuntimeOperation
     let message: String
     let output: String
+    let termination: ContainerRuntimeCommandResult.Termination?
 
     init(
         runtimeName: String,
         operation: ContainerRuntimeOperation,
         message: String,
-        output: String? = nil
+        output: String? = nil,
+        termination: ContainerRuntimeCommandResult.Termination? = nil
     ) {
         self.runtimeName = runtimeName
         self.operation = operation
         self.message = message
         self.output = output ?? message
+        self.termination = termination
     }
 
     var errorDescription: String? {
@@ -155,9 +145,13 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
             || normalizedMessage.contains("docker daemon is not running")
     }
 
-    private var isTimeout: Bool {
-        normalizedMessage.contains("timed out")
-            || normalizedMessage.contains("timeout")
+    var isTimeout: Bool {
+        if let termination {
+            if case .timedOut = termination { return true }
+            return false
+        }
+        return normalizedMessage.hasPrefix("command timed out")
+            || normalizedMessage.hasPrefix("command timeout")
     }
 
     private var isPortConflict: Bool {
@@ -178,11 +172,26 @@ struct ContainerRuntimeCommandFailure: LocalizedError, Equatable, Sendable {
 
 enum ContainerRuntimeDataError: LocalizedError, Equatable, Sendable {
     case invalidRuntimeJSON(context: String)
+    case invalidDockerContext
+    case inspectionUnsupported
+    case podmanMachineRequired
+    case podmanConnectionUnverified(machine: String)
+    case rancherDesktopRequiresContainerd
 
     var errorDescription: String? {
         switch self {
         case let .invalidRuntimeJSON(context):
             return "Unable to read \(context). The runtime returned invalid JSON."
+        case .invalidDockerContext:
+            return "Docker did not report a usable current context. Select a context in Docker and reopen the app."
+        case .inspectionUnsupported:
+            return "This runtime does not support container inspection."
+        case .podmanMachineRequired:
+            return "Select and start a Podman machine before managing Oracle Database Free."
+        case let .podmanConnectionUnverified(machine):
+            return "Unable to verify the active Podman connection for \(machine). Check its connection settings in Podman and try again."
+        case .rancherDesktopRequiresContainerd:
+            return "Oracle Free App uses nerdctl with Rancher Desktop. Select the containerd engine in Rancher Desktop settings and try again."
         }
     }
 }

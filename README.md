@@ -4,18 +4,18 @@ Oracle Free App is a macOS app for running Oracle Database Free in a local conta
 
 ## Requirements
 
-- macOS 14 or newer
+- macOS 14 or newer. The GitHub release DMG is built for Apple Silicon.
 - Swift 6.1 or newer for local development
 - One supported container runtime:
   - Docker, using the `docker` CLI
   - Podman, using the `podman` CLI
-  - Rancher Desktop, using `rdctl` for detection and `nerdctl` for container commands
+  - Rancher Desktop with the containerd engine, using `rdctl` to check the engine and `nerdctl` for container commands
 
-Podman machine management is only used for Podman. Docker and Rancher Desktop go directly to the Oracle Database Free lifecycle view.
+Podman requires a running machine and a matching system connection. Docker and Rancher Desktop use their active backend.
 
 The app resolves runtime commands by checking common macOS install locations, macOS path configuration files, and then the launch environment's `PATH`. This keeps packaged/Finder launches from depending solely on a terminal shell configuration. Runtime commands wait until the underlying Docker, Podman, or Rancher Desktop command exits or reaches an operation-specific timeout; failed and timed-out commands show a dialog with the command output.
 
-For hard-to-reproduce runtime issues, enable **Debug Logging** in the main window. It is available even before a runtime is detected. When enabled, the app writes an extensive runtime flow log to `~/Downloads/Oracle Free App Debug.log`, including detection decisions, resolved executable paths, command lines, stdout/stderr, decoded machine/container state, stale async result guards, and app lifecycle events. Password environment assignments are redacted in the log.
+For runtime issues, turn on **Enable Debug Logging** in the main window. The app writes a bounded diagnostic log to `~/Downloads/Oracle Free App Debug.log` with runtime detection, executable paths, selected targets, sanitized commands, timing, and lifecycle transitions. To capture startup detection, relaunch with logging enabled. Command output sizes are recorded in the log. The failure dialog shows the captured output.
 
 ## Running Locally
 
@@ -32,12 +32,11 @@ Useful variants:
 ```bash
 ./script/build_and_run.sh --verify
 ./script/build_and_run.sh --logs
-./script/build_and_run.sh --telemetry
 ./script/build_and_run.sh --debug
 ./script/build_and_run.sh --package
 ```
 
-The `--package` mode creates a disk image at `dist/Oracle Free App-<version>.dmg`, where `<version>` comes from the repository root `VERSION` file. Packaging requires the Python `dmgbuild` module. If your Python environment blocks direct package installation, install `dmgbuild` in a virtual environment and make that environment active before running `--package`. The assembled `.app` inside the DMG is ad hoc signed so its bundle resources validate correctly, but it is not Developer ID signed, notarized, or ready for Gatekeeper distribution.
+The `--package` mode creates `dist/Oracle Free App-<version>.dmg` from the repository root `VERSION`. In a Python virtual environment, run `python3 -m pip install -r script/requirements-dmgbuild.txt` before packaging. The DMG contains an ad hoc signed, non-notarized app and an Applications shortcut.
 
 ## Default Container Configuration
 
@@ -56,36 +55,38 @@ Open **Configuration** from the main view or menu bar item to change the image, 
 
 Debug logging is controlled from the main window so it can be enabled even when runtime detection fails.
 
-Configuration changes are persisted in a JSON file under the user's Application Support folder and are reloaded on the next app start.
+Save the validated configuration in the dialog to persist it under Application Support. The app reloads those defaults on the next launch.
 
 Extra environment variable keys are uppercased before they are passed to the runtime. `ORACLE_PASSWORD` and `ORACLE_PWD` are reserved for the password field, so user-provided extra variables with either name are ignored when the container command is built.
 
-If the volume name is empty, the app does not pass a `--volume` option to the runtime. When deleting Oracle Database Free and a volume is configured, the delete dialog lets you choose whether to preserve that volume or delete it alongside the container.
+An empty volume name omits the `--volume` option when creating the container. Deletion uses the container's verified data mount. The delete dialog preserves its named volume by default. The runtime can refuse to remove a volume that another container uses.
 
 ## Connection Details
 
 Once the container is ready, the app displays selectable connection details:
 
 - Host: `localhost`
-- Port: configured host port, default `1521`
+- Port: published host port, default `1521`
 - Service: `FREEPDB1`
 - Username: `system`
-- Password: configured password, default `OracleFree123`
+- Password: the configured value when reported for an app-managed container
 - Connection string: `system/OracleFree123@localhost:1521/FREEPDB1`
 
-The password is shown in clear text because it is local container configuration needed for connecting to the database.
+The app shows the configured password in clear text and omits it from the connection string when unavailable. An existing database on a reused volume keeps its original password.
 
 ## Runtime Behavior
 
 On launch, the app detects installed runtimes. If multiple runtimes are available, it asks you to choose Docker, Podman, or Rancher Desktop. After a runtime is selected, the main window shows the active runtime and offers a **Change** button when more than one runtime is available.
 
+The main window and menu bar share the active session. Docker commands keep the context or explicit host selected when the session started. Containers created by the app carry a label so they can be rediscovered on the same backend after settings change. Older unlabeled Oracle Database Free containers require approval for each session before the app manages them.
+
 Runtime detection records the resolved executable paths and reuses those paths for later container commands. Current lookup locations include Docker.app, Rancher Desktop.app, `~/.rd/bin`, the Podman pkg installer path `/opt/podman/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, standard system binary directories, `/etc/paths`, `/etc/paths.d`, and finally the launch environment's `PATH`.
 
-For Podman, the app loads available Podman machines. A single running default machine is selected automatically. Otherwise, the app shows the machine list or a start button for a stopped machine. While a stopped Podman machine is starting, the start button is disabled until the command completes, fails, or times out.
+For Podman, the app loads available machines and selects a running default machine when one is available. Container commands use the selected machine's resolved system connection. After starting a machine the app checks its reported status before enabling actions.
 
 The app checks the container health status and only marks Oracle Database Free as ready once the runtime reports a healthy container. While the container is starting or after failures, the app can show recent container logs. Runtime command failures and timeouts are also shown in a dialog with the command output so the user can decide the next recovery step.
 
-If a runtime command reaches its timeout after writing standard output and no standard error, the app passes that output to the normal runtime operation instead of discarding it. This keeps delayed process exits from hiding otherwise usable command results. Commands that write standard error or no output still surface the timeout.
+The app can recover complete, validated output from supported discovery commands that timed out. A mutation that times out reports the timeout and triggers a state check.
 
 Runtime and machine state updates are guarded so stale async responses from an earlier runtime selection, Podman machine load, or Oracle lifecycle operation cannot overwrite newer UI state. With debug logging enabled, ignored stale responses are written to the log with their generation metadata.
 
@@ -126,7 +127,7 @@ GitHub Actions workflows are defined under `.github/workflows/`:
 - `tests.yml` runs `swift build` and `swift test`.
 - `build-app.yml` is on-demand only, runs `./script/build_and_run.sh --package`, and uploads the ad hoc signed, non-notarized app archive as an artifact. When manually dispatching the workflow, enable `publish_release` to publish the DMG directly as a GitHub Release; the release tag is derived from `VERSION` as `v<VERSION>`.
 
-The packaging job runs on `macos-15` with read-only repository permissions. The optional release publishing job runs separately with write permission only when `publish_release` is enabled.
+The packaging job runs on `macos-15` with read-only repository permissions. It verifies the mounted artifact before upload. The optional publishing job has write permission and checks that an existing version tag points to the commit used for the build.
 
 ## Troubleshooting
 
@@ -136,7 +137,7 @@ Install Docker, Podman, or Rancher Desktop. The app checks common macOS install 
 
 **Rancher Desktop is not offered**
 
-The app requires both `rdctl` and `nerdctl` to be available. Rancher Desktop must be installed and configured so its command line tools are available in Rancher Desktop.app, `~/.rd/bin`, or another location the app can resolve.
+The app requires both `rdctl` and `nerdctl` and a running containerd backend. Rancher Desktop makes its command-line tools available in Rancher Desktop.app or `~/.rd/bin`.
 
 **Configuration warning on startup or save**
 
@@ -154,7 +155,7 @@ podman ps
 
 **Runtime command failed**
 
-Runtime commands for Docker, Podman, and Rancher Desktop wait until the selected runtime command completes, fails, or reaches its operation-specific timeout. Discovery and log commands use 10 seconds, start/stop/delete operations use 15 seconds, Podman machine startup uses 30 seconds, and Oracle Database Free creation uses 60 seconds. If a command times out after writing standard output and no standard error, the app passes that output to the normal operation. If a command fails or times out without usable output, the app shows the command output in a dialog. Use that output with the selected runtime's own CLI to decide the next recovery step:
+Discovery and log commands use 10 seconds, start/stop/delete operations use 15 seconds, Podman machine startup uses 30 seconds, and Oracle Database Free creation uses 60 seconds. Check the failure dialog for captured command output and compare it with the selected runtime's CLI.
 
 The app captures runtime stdout and stderr while commands are running and uses a nonblocking final drain when a command exits or times out. This prevents a child process that inherited stdout or stderr from keeping the app stuck after the main runtime command has already completed.
 

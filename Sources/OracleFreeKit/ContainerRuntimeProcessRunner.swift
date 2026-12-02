@@ -1,21 +1,72 @@
 import Darwin
 import Foundation
 
+struct ContainerRuntimeCommandResult: Equatable, Sendable {
+    enum Termination: Equatable, Sendable {
+        case exited(Int32)
+        case signaled(Int32)
+        case timedOut(UInt64)
+        case launchFailed(String)
+    }
+
+    let stdout: Data
+    let stderr: Data
+    let termination: Termination
+
+    func failure(runtimeName: String, operation: ContainerRuntimeOperation) -> ContainerRuntimeCommandFailure {
+        let output = String(decoding: stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let error = String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let diagnostic: String
+        let message: String
+        switch termination {
+        case let .exited(status):
+            diagnostic = "Command exited with status \(status)."
+            message = !error.isEmpty ? error : (!output.isEmpty ? output : diagnostic)
+        case let .signaled(signal):
+            diagnostic = "Command terminated by signal \(signal)."
+            message = diagnostic
+        case let .timedOut(nanoseconds):
+            diagnostic = "Command timed out after \(ContainerRuntimeProcessRunner.timeoutDescription(nanoseconds))."
+            message = diagnostic
+        case let .launchFailed(details):
+            diagnostic = details
+            message = details
+        }
+        let streams = [output, error].filter { !$0.isEmpty }
+        let combined: [String]
+        if case .exited = termination, !streams.isEmpty {
+            combined = streams
+        } else {
+            combined = streams + [diagnostic]
+        }
+        return ContainerRuntimeCommandFailure(
+            runtimeName: runtimeName,
+            operation: operation,
+            message: message,
+            output: combined.joined(separator: "\n"),
+            termination: termination
+        )
+    }
+}
+
 enum ContainerRuntimeProcessRunner {
     static func runCommand(
         commandPath: String,
         runtimeName: String,
+        operation: ContainerRuntimeOperation,
         arguments: [String],
-        timeoutNanoseconds: UInt64? = nil
-    ) async throws -> Data {
-        let operation = ContainerRuntimeOperation(arguments: arguments)
-        let effectiveTimeoutNanoseconds = timeoutNanoseconds ?? operation.timeoutNanoseconds
+        timeoutNanoseconds: UInt64? = nil,
+        debugLogger: OracleDebugLogger = .shared
+    ) async throws -> ContainerRuntimeCommandResult {
+        try Task.checkCancellation()
+        let timeout = timeoutNanoseconds ?? operation.timeoutNanoseconds
         let process = Process()
         let outputPipe = Pipe()
         let errorPipe = Pipe()
-        let outputCollector = RuntimePipeOutputCollector(fileHandle: outputPipe.fileHandleForReading)
-        let errorCollector = RuntimePipeOutputCollector(fileHandle: errorPipe.fileHandleForReading)
-        let commandLine = ([commandPath] + arguments).joined(separator: " ")
+        defer {
+            try? outputPipe.fileHandleForWriting.close()
+            try? errorPipe.fileHandleForWriting.close()
+        }
 
         if commandPath.hasPrefix("/") {
             process.executableURL = URL(fileURLWithPath: commandPath)
@@ -25,332 +76,211 @@ enum ContainerRuntimeProcessRunner {
             process.arguments = [commandPath] + arguments
         }
         process.environment = commandEnvironment(commandPath: commandPath)
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = outputPipe
         process.standardError = errorPipe
-        outputCollector.start()
-        errorCollector.start()
-        OracleDebugLogger.shared.log("Runtime command starting", metadata: [
+
+        let commandID = UUID().uuidString
+        debugLogger.log("Runtime command starting", metadata: [
+            "commandID": commandID,
             "runtime": runtimeName,
             "operation": operation.actionDescription,
             "commandPath": commandPath,
-            "arguments": arguments.joined(separator: " "),
-            "commandLine": commandLine,
-            "timeout": timeoutDescription(effectiveTimeoutNanoseconds),
-            "PATH": process.environment?["PATH"] ?? ""
+            "sanitizedArguments": redactedArguments(arguments).joined(separator: " "),
+            "timeout": timeoutDescription(timeout)
         ])
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        let deadline = started.advanced(by: .nanoseconds(Int64(clamping: timeout)))
+        let stdout = outputPipe.fileHandleForReading
+        let stderr = errorPipe.fileHandleForReading
+        guard makeNonblocking(stdout), makeNonblocking(stderr) else {
+            try? stdout.close()
+            try? stderr.close()
+            debugLogger.log("Runtime command could not configure output pipes", metadata: ["commandID": commandID])
+            return .init(stdout: Data(), stderr: Data(), termination: .launchFailed("Unable to configure runtime output pipes."))
+        }
+        let outputCollector = RuntimePipeOutputCollector(fileHandle: stdout)
+        let errorCollector = RuntimePipeOutputCollector(fileHandle: stderr)
+
+        func capture(reason: String) -> (stdout: Data, stderr: Data) {
+            let output = outputCollector.stopAndCollect()
+            let error = errorCollector.stopAndCollect()
+            debugLogger.log("Runtime command finished", metadata: [
+                "commandID": commandID,
+                "outcome": reason,
+                "elapsed": String(describing: started.duration(to: clock.now)),
+                "stdoutBytes": String(output.count),
+                "stderrBytes": String(error.count)
+            ])
+            return (output, error)
+        }
+
+        func finish(_ termination: ContainerRuntimeCommandResult.Termination, reason: String) -> ContainerRuntimeCommandResult {
+            let streams = capture(reason: reason)
+            return .init(stdout: streams.stdout, stderr: streams.stderr, termination: termination)
+        }
 
         do {
             try process.run()
-            OracleDebugLogger.shared.log("Runtime command launched", metadata: [
-                "runtime": runtimeName,
-                "operation": operation.actionDescription,
-                "pid": String(process.processIdentifier),
-                "commandLine": commandLine
+            debugLogger.log("Runtime command launched", metadata: [
+                "commandID": commandID, "pid": String(process.processIdentifier)
             ])
         } catch {
-            outputCollector.stopAndCollect()
-            errorCollector.stopAndCollect()
-            OracleDebugLogger.shared.log("Runtime command failed to launch", metadata: [
-                "runtime": runtimeName,
-                "operation": operation.actionDescription,
-                "commandLine": commandLine,
-                "error": error.localizedDescription
-            ])
-            throw ContainerRuntimeCommandFailure(
-                runtimeName: runtimeName,
-                operation: operation,
-                message: error.localizedDescription,
-                output: error.localizedDescription
-            )
+            let result = finish(.launchFailed(error.localizedDescription), reason: "launch failure")
+            try Task.checkCancellation()
+            return result
         }
 
-        let completed = try await waitForProcess(
-            process,
-            timeoutNanoseconds: effectiveTimeoutNanoseconds
-        )
-
-        let outputData = outputCollector.stopAndCollect()
-        let errorData = errorCollector.stopAndCollect()
-        let output = String(decoding: outputData, as: UTF8.self)
-        let errorOutput = String(decoding: errorData, as: UTF8.self)
-
-        guard completed else {
-            if hasUsableTimedOutOutput(output: output, errorOutput: errorOutput) {
-                OracleDebugLogger.shared.log("Runtime command timed out with usable output", metadata: [
-                    "runtime": runtimeName,
-                    "operation": operation.actionDescription,
-                    "commandLine": commandLine,
-                    "stdout": output,
-                    "stderr": errorOutput
-                ])
-                return outputData
+        do {
+            while process.isRunning {
+                try Task.checkCancellation()
+                let now = clock.now
+                if now >= deadline {
+                    await terminateProcess(process)
+                    try Task.checkCancellation()
+                    return finish(.timedOut(timeout), reason: "timeout")
+                }
+                try await clock.sleep(until: min(now.advanced(by: .milliseconds(20)), deadline))
             }
-
-            let timeoutMessage = "Command timed out after \(timeoutDescription(effectiveTimeoutNanoseconds))."
-            let capturedOutput = Self.commandOutput(output: output, errorOutput: errorOutput)
-            let commandOutput = capturedOutput.isEmpty ? timeoutMessage : "\(capturedOutput)\n\(timeoutMessage)"
-            OracleDebugLogger.shared.log("Runtime command timed out", metadata: [
-                "runtime": runtimeName,
-                "operation": operation.actionDescription,
-                "commandLine": commandLine,
-                "stdout": output,
-                "stderr": errorOutput,
-                "message": timeoutMessage
-            ])
-            throw ContainerRuntimeCommandFailure(
-                runtimeName: runtimeName,
-                operation: operation,
-                message: timeoutMessage,
-                output: commandOutput
-            )
+            try Task.checkCancellation()
+            let status = process.terminationStatus
+            let exited = process.terminationReason == .exit
+            return finish(exited ? .exited(status) : .signaled(status), reason: exited ? "exit \(status)" : "signal \(status)")
+        } catch {
+            await terminateProcess(process)
+            _ = capture(reason: "cancelled")
+            throw error
         }
-
-        guard process.terminationStatus == 0 else {
-            let message = Self.failureMessage(
-                output: output,
-                errorOutput: errorOutput,
-                terminationStatus: process.terminationStatus
-            )
-            let commandOutput = Self.commandOutput(output: output, errorOutput: errorOutput)
-            OracleDebugLogger.shared.log("Runtime command failed", metadata: [
-                "runtime": runtimeName,
-                "operation": operation.actionDescription,
-                "commandLine": commandLine,
-                "terminationStatus": String(process.terminationStatus),
-                "stdout": output,
-                "stderr": errorOutput,
-                "message": message
-            ])
-            throw ContainerRuntimeCommandFailure(
-                runtimeName: runtimeName,
-                operation: operation,
-                message: message,
-                output: commandOutput
-            )
-        }
-
-        OracleDebugLogger.shared.log("Runtime command completed", metadata: [
-            "runtime": runtimeName,
-            "operation": operation.actionDescription,
-            "commandLine": commandLine,
-            "terminationStatus": String(process.terminationStatus),
-            "stdout": output,
-            "stderr": errorOutput
-        ])
-        return outputData
     }
 
-    private static func waitForProcess(
-        _ process: Process,
-        timeoutNanoseconds: UInt64
-    ) async throws -> Bool {
-        let pollIntervalNanoseconds: UInt64 = 50_000_000
-        var elapsedNanoseconds: UInt64 = 0
-
-        while process.isRunning {
-            if elapsedNanoseconds >= timeoutNanoseconds {
-                await terminateProcess(process)
-                return false
+    private static func redactedArguments(_ arguments: [String]) -> [String] {
+        var redactNext = false
+        return arguments.map { argument in
+            if redactNext {
+                redactNext = false
+                return "<redacted>"
             }
-
-            let remainingNanoseconds = timeoutNanoseconds - elapsedNanoseconds
-            let sleepNanoseconds = min(pollIntervalNanoseconds, remainingNanoseconds)
-
-            do {
-                try await Task.sleep(nanoseconds: sleepNanoseconds)
-                elapsedNanoseconds += sleepNanoseconds
-            } catch {
-                if process.isRunning {
-                    await terminateProcess(process)
-                }
-                throw error
+            if ["-e", "--env", "-H", "--host"].contains(argument) {
+                redactNext = true
+            } else if argument.hasPrefix("--env=") {
+                return "--env=<redacted>"
+            } else if argument.hasPrefix("--host=") {
+                return "--host=<redacted>"
+            } else if argument.hasPrefix("-e") {
+                return "-e<redacted>"
             }
+            return argument
         }
+    }
 
-        return true
+    private static func makeNonblocking(_ fileHandle: FileHandle) -> Bool {
+        let descriptor = fileHandle.fileDescriptor
+        let flags = fcntl(descriptor, F_GETFL)
+        return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0
     }
 
     private static func terminateProcess(_ process: Process) async {
-        let pollIntervalNanoseconds: UInt64 = 50_000_000
-        let gracefulExitPolls = 40
-
+        guard process.isRunning else { return }
+        process.terminate()
+        if await waitForTermination(process) { return }
         if process.isRunning {
-            OracleDebugLogger.shared.log("Terminating timed-out runtime command", metadata: [
-                "pid": String(process.processIdentifier)
-            ])
-            process.terminate()
-        }
-
-        for _ in 0..<gracefulExitPolls {
-            guard process.isRunning else {
-                return
-            }
-
-            try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
-        }
-
-        if process.isRunning {
-            OracleDebugLogger.shared.log("Force-killing timed-out runtime command", metadata: [
-                "pid": String(process.processIdentifier)
-            ])
             kill(process.processIdentifier, SIGKILL)
         }
+        _ = await waitForTermination(process)
+    }
 
-        for _ in 0..<gracefulExitPolls {
-            guard process.isRunning else {
-                return
+    private static func waitForTermination(_ process: Process) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .milliseconds(200))
+        while process.isRunning, clock.now < deadline {
+            // Shutdown must still wait briefly when the calling task is cancelled.
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10)) {
+                    continuation.resume()
+                }
             }
-
-            try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
         }
+        return !process.isRunning
     }
 
-    private static func failureMessage(
-        output: String,
-        errorOutput: String,
-        terminationStatus: Int32
-    ) -> String {
-        let trimmedErrorOutput = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedErrorOutput.isEmpty {
-            return trimmedErrorOutput
-        }
-
-        let trimmedOutput = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedOutput.isEmpty {
-            return trimmedOutput
-        }
-
-        return "Command exited with status \(terminationStatus)."
-    }
-
-    private static func commandOutput(output: String, errorOutput: String) -> String {
-        [
-            output.trimmingCharacters(in: .whitespacesAndNewlines),
-            errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        ]
-        .filter { !$0.isEmpty }
-        .joined(separator: "\n")
-    }
-
-    private static func hasUsableTimedOutOutput(output: String, errorOutput: String) -> Bool {
-        !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && errorOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private static func timeoutDescription(_ timeoutNanoseconds: UInt64) -> String {
+    static func timeoutDescription(_ timeoutNanoseconds: UInt64) -> String {
         if timeoutNanoseconds < 1_000_000_000 {
             return "\(timeoutNanoseconds / 1_000_000) milliseconds"
         }
-
-        let timeoutSeconds = timeoutNanoseconds / 1_000_000_000
-        if timeoutSeconds >= 60, timeoutSeconds.isMultiple(of: 60) {
-            let timeoutMinutes = timeoutSeconds / 60
-            return "\(timeoutMinutes) minute\(timeoutMinutes == 1 ? "" : "s")"
+        let seconds = timeoutNanoseconds / 1_000_000_000
+        if seconds >= 60, seconds.isMultiple(of: 60) {
+            let minutes = seconds / 60
+            return "\(minutes) minute\(minutes == 1 ? "" : "s")"
         }
-
-        return "\(timeoutSeconds) second\(timeoutSeconds == 1 ? "" : "s")"
+        return "\(seconds) second\(seconds == 1 ? "" : "s")"
     }
 
     private static func commandEnvironment(commandPath: String) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         let inheritedPath = environment["PATH"] ?? ""
-        var pathDirectories: [String] = []
-
+        var directories: [String] = []
         if commandPath.hasPrefix("/") {
-            pathDirectories.append(URL(fileURLWithPath: commandPath).deletingLastPathComponent().path)
+            directories.append(URL(fileURLWithPath: commandPath).deletingLastPathComponent().path)
         }
+        directories += DefaultContainerRuntimeDetector.systemPathDirectories()
+        directories += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        directories += inheritedPath.split(separator: ":").map(String.init)
 
-        pathDirectories += DefaultContainerRuntimeDetector.systemPathDirectories()
-        pathDirectories += [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin"
-        ]
-        pathDirectories += inheritedPath.split(separator: ":").map(String.init)
-
-        var uniquePathDirectories: [String] = []
-        for pathDirectory in pathDirectories {
-            let trimmedDirectory = pathDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedDirectory.isEmpty, !uniquePathDirectories.contains(trimmedDirectory) else {
-                continue
-            }
-
-            uniquePathDirectories.append(trimmedDirectory)
-        }
-
-        environment["PATH"] = uniquePathDirectories.joined(separator: ":")
+        var seen = Set<String>()
+        environment["PATH"] = directories
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .joined(separator: ":")
         return environment
     }
 }
 
 private final class RuntimePipeOutputCollector: @unchecked Sendable {
-    private let fileHandle: FileHandle
+    private let descriptor: Int32
     private let queue = DispatchQueue(label: "com.oraclefreeapp.runtime-pipe-output")
+    private let source: any DispatchSourceRead
     private var data = Data()
+    private var finished = false
 
     init(fileHandle: FileHandle) {
-        self.fileHandle = fileHandle
+        descriptor = fileHandle.fileDescriptor
+        source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
+        source.setEventHandler { [weak self] in self?.drain(maxChunks: 8) }
+        source.setCancelHandler { try? fileHandle.close() }
+        source.resume()
     }
 
-    func start() {
-        fileHandle.readabilityHandler = { [weak self] fileHandle in
-            let availableData = fileHandle.availableData
-            guard !availableData.isEmpty else {
-                return
-            }
-
-            self?.append(availableData)
-        }
-    }
-
-    @discardableResult
     func stopAndCollect() -> Data {
-        fileHandle.readabilityHandler = nil
-        let drainedData = drainAvailableDataWithoutBlocking()
-
-        return queue.sync {
-            data.append(drainedData)
+        queue.sync {
+            // Drain the tail on the same queue; a descendant might still hold a write handle.
+            drain(maxChunks: 64)
+            finish()
             return data
         }
     }
 
-    private func append(_ chunk: Data) {
-        queue.async {
-            self.data.append(chunk)
+    private func drain(maxChunks: Int) {
+        guard !finished else { return }
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        for _ in 0..<maxChunks {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count > 0 {
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                finish()
+                return
+            } else if errno != EINTR {
+                if errno != EAGAIN, errno != EWOULDBLOCK { finish() }
+                return
+            }
         }
     }
 
-    private func drainAvailableDataWithoutBlocking() -> Data {
-        let fileDescriptor = fileHandle.fileDescriptor
-        let existingFlags = fcntl(fileDescriptor, F_GETFL)
-        guard existingFlags >= 0 else {
-            return Data()
-        }
-
-        _ = fcntl(fileDescriptor, F_SETFL, existingFlags | O_NONBLOCK)
-        defer {
-            _ = fcntl(fileDescriptor, F_SETFL, existingFlags)
-        }
-
-        var drainedData = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-
-        while true {
-            let bytesRead = read(fileDescriptor, &buffer, buffer.count)
-            if bytesRead > 0 {
-                drainedData.append(buffer, count: bytesRead)
-            } else if bytesRead == 0 {
-                break
-            } else if errno == EAGAIN || errno == EWOULDBLOCK {
-                break
-            } else {
-                break
-            }
-        }
-
-        return drainedData
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        source.cancel()
     }
 }

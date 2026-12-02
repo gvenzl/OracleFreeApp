@@ -4,6 +4,17 @@ import Testing
 
 @MainActor
 struct OracleFreeMenuBarViewTests {
+    @Test func menuBarDoesNotOfferContainerActionsWithoutAnActiveSession() {
+        let view = OracleFreeMenuBarView<PreviewMenuBarOracleInstanceViewModel>(viewModel: nil)
+        let output = String(describing: view.body)
+
+        #expect(output.contains("Runtime unavailable"))
+        #expect(output.contains("Configuration"))
+        #expect(!output.contains("Create Container"))
+        #expect(!output.contains("Start Container"))
+        #expect(!output.contains("Stop Container"))
+    }
+
     @Test func menuBarViewOffersStartWhenContainerIsStopped() {
         let view = OracleFreeMenuBarView(viewModel: PreviewMenuBarOracleInstanceViewModel(status: .stopped(.stoppedPreview)))
 
@@ -61,5 +72,5 @@ private final class PreviewMenuBarOracleInstanceViewModel: OracleInstanceViewing
     func createInstance() async {}
     func startInstance() async {}
     func stopInstance() async {}
-    func deleteInstance() async {}
+    func deleteInstance(preservesVolume: Bool) async {}
 }
